@@ -108,7 +108,9 @@ export function buildReportPdf(report, { includeData = false } = {}) {
     } else {
       let lo = Math.min(0, ...values), hi = Math.max(0, ...values);
       if (hi === lo) hi = lo + 1;
-      if (COUNT_UNITS.has(c.unit)) { // Counts get whole-number gridlines: 4 equal integer steps.
+      // Counts (and kg with whole values or a wide range) get whole-number gridlines; small
+      // fractional amounts such as daily gas use keep fractional steps so bars stay readable.
+      if (COUNT_UNITS.has(c.unit) && (c.unit !== 'kg' || values.every(Number.isInteger) || hi - lo >= 8)) {
         const step = Math.max(1, Math.ceil((hi - lo) / 4));
         lo = Math.floor(lo / step) * step; hi = lo + step * 4;
       }

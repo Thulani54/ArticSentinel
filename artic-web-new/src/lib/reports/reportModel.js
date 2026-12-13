@@ -1,12 +1,45 @@
 import { readingCount } from '../telemetry/details.js';
+import { gasSections } from './gasReport.js';
 // A shared, serializable report snapshot. Missing measurements stay missing.
-export const reportTypes = [
-  { id: 'comprehensive_analytics', title: 'Operations overview', detail: 'Equipment, alerts and maintenance in one report.' },
-  { id: 'device_performance', title: 'Device performance', detail: 'Measured trends and statistics for your equipment.' },
-  { id: 'ice_production', title: 'Ice production', detail: 'Harvests, estimated ice output and operating conditions.' },
-  { id: 'alerts_summary', title: 'Alert analysis', detail: 'Alert volume, severity and affected equipment.' },
-  { id: 'maintenance_report', title: 'Maintenance review', detail: 'Workload, completion and upcoming work.' },
+export const reportGroups = [
+  { id: 'operations', title: 'Operations', detail: 'Company-wide activity' },
+  { id: 'equipment', title: 'Equipment', detail: 'Readings by equipment type' },
 ];
+export const reportTypes = [
+  { id: 'comprehensive_analytics', group: 'operations', title: 'Operations overview', detail: 'Equipment, alerts and maintenance in one report.' },
+  { id: 'alerts_summary', group: 'operations', title: 'Alert analysis', detail: 'Alert volume, severity and affected equipment.' },
+  { id: 'maintenance_report', group: 'operations', title: 'Maintenance review', detail: 'Workload, completion and upcoming work.' },
+  { id: 'device_performance', group: 'equipment', title: 'Equipment performance', detail: 'Refrigeration, temperature, compressor and pressure readings.' },
+  { id: 'ice_production', group: 'equipment', title: 'Ice production', detail: 'Harvests, estimated ice output and operating conditions.' },
+  { id: 'gas_consumption', group: 'equipment', title: 'Gas cylinders', detail: 'Gas used per day, cost, refills and gas remaining.' },
+];
+// Saved reports carry the type they were made with, including older and mobile-only types.
+const savedTypes = {
+  maintenance: 'maintenance_report', maintenance_history: 'maintenance_report',
+  temperature_analytics: 'temperature_analysis', compliance_report: 'compliance',
+};
+const otherTypes = {
+  temperature_analysis: { group: 'equipment', title: 'Temperature analysis' },
+  energy_consumption: { group: 'equipment', title: 'Power usage' },
+  compliance: { group: 'operations', title: 'Operational review' },
+};
+export function reportTypeOf(id) {
+  const key = savedTypes[id] || id;
+  const known = reportTypes.find(t => t.id === key) || otherTypes[key];
+  return known ? { id: key, group: known.group, title: known.title } : { id: key || 'other', group: 'other', title: key ? label(String(key)) : 'Other' };
+}
+// Saved reports grouped by type, in the same order as the report types.
+export function groupSavedReports(reports) {
+  const order = [...reportTypes.map(t => t.id), ...Object.keys(otherTypes)];
+  const groups = new Map();
+  for (const r of reports) {
+    const type = reportTypeOf(r.report_type);
+    if (!groups.has(type.id)) groups.set(type.id, { ...type, reports: [] });
+    groups.get(type.id).reports.push(r);
+  }
+  const rank = id => { const i = order.indexOf(id); return i < 0 ? order.length : i; };
+  return [...groups.values()].sort((a, b) => rank(a.id) - rank(b.id) || a.title.localeCompare(b.title));
+}
 export const number = v => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v)) ? Number(v) : null;
 export const fmt = v => number(v) === null ? 'Not available' : number(v).toLocaleString('en-ZA', { maximumFractionDigits: 2 });
 const deviceLabels = { device1: 'Refrigeration', device2: 'Multi-zone temperature', device3: 'Ice machine', device4: 'Compressor monitoring', device5: 'Relay controller', device6: 'Pressure monitoring', device7: 'Bottle vetting', gas_cylinder: 'Gas cylinder' };
@@ -87,7 +120,7 @@ export function chartCoverage(c) {
   });
 }
 
-export function makeReport({ kind, start, end, devices = [], alerts, maintenance, telemetry = [], errors = [], company = 'Your operation', generatedBy = '', generatedAt = new Date().toISOString() }) {
+export function makeReport({ kind, start, end, devices = [], alerts, maintenance, telemetry = [], gas = [], errors = [], company = 'Your operation', generatedBy = '', generatedAt = new Date().toISOString() }) {
   const sections = [];
   const table = (title, heads, rows) => ({ title, heads, rows });
   if (kind === 'comprehensive_analytics') sections.push({ title: 'Equipment snapshot', note: 'Connection status at generation time; this is not historical uptime.', metrics: [['Equipment', devices.length], ['Online now', devices.filter(d => d.is_online === true).length], ['Not online now', devices.filter(d => d.is_online !== true).length]], charts: [chart('Equipment by type', 'devices', [...new Set(devices.map(d => d.device_type))].map(t => ({ label: label(t || 'Unknown'), count: devices.filter(d => d.device_type === t).length })), [['count', 'Devices']], 'bar')], tables: [table('Equipment register', ['Name', 'Device ID', 'Type', 'Connection', 'Location'], devices.map(d => [d.name, d.device_id, label(d.device_type || 'Unknown'), d.is_online === true ? 'Online' : 'Not online', d.location || 'Not set']))] });
@@ -149,6 +182,7 @@ export function makeReport({ kind, start, end, devices = [], alerts, maintenance
     }
     sections.push({ title: device.name || device.device_id, insights, note: `${device.device_id} · ${label(device.device_type)}. ${device.device_type === 'device3' ? 'Ice output uses the current kg-per-harvest setting; actual batch weight may vary.' : 'Charts use recorded analytics buckets; gaps are not zero readings.'}`, metrics, charts, tables });
   }
+  if (kind === 'gas_consumption') sections.push(...gasSections(gas, { start, end, now: new Date(generatedAt) }));
   return { version: 1, kind, title: reportTypes.find(t => t.id === kind)?.title || 'Operations report', start, end, company, generatedBy, generatedAt, devices: devices.map(d => d.device_id), errors, sections };
 }
 
@@ -156,8 +190,9 @@ export function makeReport({ kind, start, end, devices = [], alerts, maintenance
 export function storedReport(record, devices = []) {
   const data = record.report_data || {};
   if (data.report_snapshot?.version === 1 && Array.isArray(data.report_snapshot.sections)) return data.report_snapshot;
-  const kind = data.summary?.report_kind === 'ice_production' ? 'ice_production' : record.report_type;
+  const kind = data.summary?.report_kind === 'ice_production' ? 'ice_production' : reportTypeOf(record.report_type).id;
   const common = { kind, start: String(record.start_date || '').slice(0, 10), end: String(record.end_date || '').slice(0, 10), generatedAt: record.generated_at || record.created_at || new Date().toISOString(), generatedBy: record.generated_by, company: record.business_name || 'Saved report', errors: [] };
+  if (kind === 'gas_consumption' && Array.isArray(data.gas_report?.cylinders)) return makeReport({ ...common, gas: data.gas_report.cylinders });
   if (kind === 'alerts_summary') return makeReport({ ...common, alerts: data });
   if (kind === 'maintenance_report') return makeReport({ ...common, maintenance: data });
   if (['device_performance', 'ice_production'].includes(kind)) {
