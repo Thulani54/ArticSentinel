@@ -1,3 +1,4 @@
+import '../../services/account_deletion.dart';
 import '../../widgets/app_tone.dart';
 import '../../widgets/mobile_forms.dart';
 import 'mobile_account_widgets.dart';
@@ -153,7 +154,7 @@ class _SecurityPageState extends State<SecurityPage> {
                 style: gasSmall(context).copyWith(height: 1.5)),
             const SizedBox(height: 10),
             OutlinedButton(
-              onPressed: () => setState(() {}),
+              onPressed: () => AccountDeletion.confirmAndDelete(context),
               style: accountButtonStyle(context, OutlinedButton.styleFrom(
                   foregroundColor: GasPalette.critInk, side: BorderSide(color: GasPalette.border))),
               child: const Text('Request account deletion'),
@@ -737,9 +738,7 @@ class _SecurityPageState extends State<SecurityPage> {
                       Padding(
                         padding: EdgeInsets.only(left: 16, right: 16),
                         child: TextButton(
-                          onPressed: () {
-                            setState(() {});
-                          },
+                          onPressed: () => AccountDeletion.confirmAndDelete(context),
                           style: accountButtonStyle(
                               context,
                               TextButton.styleFrom(

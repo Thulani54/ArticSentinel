@@ -11,6 +11,7 @@ import 'package:artic_sentinel/screens/settings/security.dart';
 import 'package:artic_sentinel/screens/settings/terms.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import '../../services/account_deletion.dart';
 import '../../widgets/appearance_settings_tile.dart';
 import 'package:http/http.dart' as http;
 
@@ -327,9 +328,9 @@ class _SettingsPageState extends State<SettingsPage>
                                             ),
                                           ),
                                           child: GestureDetector(
-                                            onTap: () {
-                                              // Handle delete account
-                                            },
+                                            onTap: () =>
+                                                AccountDeletion.confirmAndDelete(
+                                                    context),
                                             child: Row(
                                               children: [
                                                 Icon(
