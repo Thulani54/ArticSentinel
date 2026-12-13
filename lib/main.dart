@@ -39,6 +39,12 @@ import 'screens/reports.dart';
 import 'screens/roles.dart';
 import 'screens/units.dart';
 
+// Company stores
+import 'store/checkout_screens.dart';
+import 'store/manage_screens.dart';
+import 'store/order_screens.dart';
+import 'store/shop_screens.dart';
+
 // Settings screens
 import 'screens/settings/billing.dart';
 import 'screens/settings/security.dart';
@@ -324,6 +330,62 @@ class MyApp extends StatelessWidget {
             name: 'reports',
             builder: (BuildContext context, GoRouterState state) =>
                 Reports(companyId: Constants.myBusiness.businessUid),
+          ),
+
+          // Company stores: fixed paths before /store/:slug.
+          GoRoute(
+            path: '/store',
+            name: 'store',
+            builder: (BuildContext context, GoRouterState state) =>
+                const StoreListScreen(),
+          ),
+          GoRoute(
+            path: '/store/cart',
+            name: 'store-cart',
+            builder: (BuildContext context, GoRouterState state) =>
+                const CartScreen(),
+          ),
+          GoRoute(
+            path: '/store/checkout',
+            name: 'store-checkout',
+            builder: (BuildContext context, GoRouterState state) =>
+                const CheckoutScreen(),
+          ),
+          GoRoute(
+            path: '/store/my-orders',
+            name: 'store-my-orders',
+            builder: (BuildContext context, GoRouterState state) =>
+                const MyOrdersScreen(),
+          ),
+          GoRoute(
+            path: '/store/product/:id',
+            name: 'store-product',
+            builder: (BuildContext context, GoRouterState state) =>
+                ProductDetailScreen(
+                    productId:
+                        int.tryParse(state.pathParameters['id'] ?? '') ?? 0),
+          ),
+          GoRoute(
+            path: '/store/order/:reference',
+            name: 'store-order',
+            builder: (BuildContext context, GoRouterState state) =>
+                OrderTrackingScreen(
+                    key: ValueKey(state.uri.toString()),
+                    reference: state.pathParameters['reference'] ?? '',
+                    token: state.uri.queryParameters['t'] ?? '',
+                    justPaying: state.uri.queryParameters['paying'] == '1'),
+          ),
+          GoRoute(
+            path: '/store/:slug',
+            name: 'store-detail',
+            builder: (BuildContext context, GoRouterState state) =>
+                StoreDetailScreen(slug: state.pathParameters['slug'] ?? ''),
+          ),
+          GoRoute(
+            path: '/my-store',
+            name: 'my-store',
+            builder: (BuildContext context, GoRouterState state) =>
+                const MyStoreScreen(),
           ),
 
           // Units and roles routes

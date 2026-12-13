@@ -99,6 +99,7 @@ class _MainLayoutState extends State<MainLayout> with TickerProviderStateMixin {
         CupertinoIcons.device_laptop),
     SideBarItems(6, "control", "Control", CupertinoIcons.slider_horizontal_3),
     SideBarItems(11, "reports", "Reports", CupertinoIcons.doc_chart_fill),
+    SideBarItems(14, "store", "Store", CupertinoIcons.bag),
     SideBarItems(8, "notification", "Notifications", CupertinoIcons.bell),
     SideBarItems(8, "maintenance", "Maintenance", CupertinoIcons.wrench_fill),
     SideBarItems(8, "access", "Access Management", CupertinoIcons.person_2),
@@ -117,6 +118,7 @@ class _MainLayoutState extends State<MainLayout> with TickerProviderStateMixin {
     Iconsax.cpu,
     Iconsax.setting_4,
     Iconsax.document_text,
+    Iconsax.shop,
     Iconsax.notification,
     Iconsax.setting,
     Iconsax.people,
@@ -128,6 +130,10 @@ class _MainLayoutState extends State<MainLayout> with TickerProviderStateMixin {
 
   int get sideColorIndex {
     // Determine active index based on current route
+    if (widget.currentRoute == '/my-store' ||
+        widget.currentRoute.startsWith('/store')) {
+      return 8;
+    }
     switch (widget.currentRoute) {
       case '/dashboard':
       case '/dashboard-home':
@@ -147,22 +153,22 @@ class _MainLayoutState extends State<MainLayout> with TickerProviderStateMixin {
       case '/reports':
         return 7;
       case '/alerts':
-        return 8;
-      case '/maintenance':
         return 9;
-      case '/roles':
+      case '/maintenance':
         return 10;
+      case '/roles':
+        return 11;
       case '/settings':
       case '/settings/billing':
       case '/settings/security':
       case '/settings/terms':
-        return 11;
-      case '/help':
         return 12;
-      case '/products':
+      case '/help':
         return 13;
-      case '/device-setup':
+      case '/products':
         return 14;
+      case '/device-setup':
+        return 15;
       default:
         return 0;
     }
@@ -194,6 +200,9 @@ class _MainLayoutState extends State<MainLayout> with TickerProviderStateMixin {
         break;
       case "reports":
         context.go('/reports');
+        break;
+      case "store":
+        context.go('/store');
         break;
       case "control":
         context.go('/control');
@@ -265,7 +274,7 @@ class _MainLayoutState extends State<MainLayout> with TickerProviderStateMixin {
             padding: const EdgeInsets.all(16),
             itemCount: sideBarList.length,
             separatorBuilder: (_, index) =>
-                SizedBox(height: index == 9 ? 16 : 4),
+                SizedBox(height: index == 10 ? 16 : 4),
             itemBuilder: (context, index) {
               final item = sideBarList[index];
               final selected = sideColorIndex == index;
@@ -384,7 +393,7 @@ class _MainLayoutState extends State<MainLayout> with TickerProviderStateMixin {
                 physics: NeverScrollableScrollPhysics(),
                 itemBuilder: (context, index) {
                   return Padding(
-                    padding: EdgeInsets.only(bottom: index == 7 ? 100 : 16),
+                    padding: EdgeInsets.only(bottom: index == 8 ? 100 : 16),
                     child: InkWell(
                       highlightColor: Colors.transparent,
                       hoverColor: Colors.transparent,
