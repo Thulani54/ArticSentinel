@@ -10,9 +10,22 @@ export const reportTypes = [
   { id: 'alerts_summary', group: 'operations', title: 'Alert analysis', detail: 'Alert volume, severity and affected equipment.' },
   { id: 'maintenance_report', group: 'operations', title: 'Maintenance review', detail: 'Workload, completion and upcoming work.' },
   { id: 'device_performance', group: 'equipment', title: 'Equipment performance', detail: 'Refrigeration, temperature, compressor and pressure readings.' },
-  { id: 'ice_production', group: 'equipment', title: 'Ice production', detail: 'Harvests, estimated ice output and operating conditions.' },
-  { id: 'gas_consumption', group: 'equipment', title: 'Gas cylinders', detail: 'Gas used per day, cost, refills and gas remaining.' },
+  { id: 'refrigeration', group: 'equipment', noun: 'refrigeration units', deviceType: 'device1', title: 'Refrigeration', detail: 'Air, coil and drain temperatures, compressor current, pressure and doors.' },
+  { id: 'temperature_zones', group: 'equipment', noun: 'zone temperature monitors', deviceType: 'device2', title: 'Temperature zones', detail: 'Temperature trends for each monitored zone.' },
+  { id: 'ice_production', group: 'equipment', noun: 'ice machines', deviceType: 'device3', title: 'Ice production', detail: 'Harvests, estimated ice output and operating conditions.' },
+  { id: 'compressor', group: 'equipment', noun: 'compressor monitors', deviceType: 'device4', title: 'Compressors', detail: 'Compressor current and running trends.' },
+  { id: 'pressure', group: 'equipment', noun: 'pressure monitors', deviceType: 'device6', title: 'Pressure', detail: 'Pressure trends for each sensor.' },
+  { id: 'gas_consumption', group: 'equipment', noun: 'gas cylinders', deviceType: 'gas_cylinder', title: 'Gas cylinders', detail: 'Gas used per day, cost, refills and gas remaining.' },
 ];
+// Report kinds built from equipment readings (device-metrics), and the equipment each covers.
+export const deviceTypeFor = kind => reportTypes.find(t => t.id === kind)?.deviceType || null;
+export const isReadingsKind = kind => kind === 'device_performance' || (!!deviceTypeFor(kind) && kind !== 'gas_consumption');
+export function equipmentFor(kind, devices = []) {
+  const type = deviceTypeFor(kind);
+  if (type) return devices.filter(d => d.device_type === type);
+  if (kind === 'device_performance') return devices.filter(d => d.device_type !== 'gas_cylinder');
+  return devices;
+}
 // Saved reports carry the type they were made with, including older and mobile-only types.
 const savedTypes = {
   maintenance: 'maintenance_report', maintenance_history: 'maintenance_report',
@@ -149,7 +162,7 @@ export function makeReport({ kind, start, end, devices = [], alerts, maintenance
       tables: [table('Cost by equipment', ['Equipment','Work orders','Average cost (ZAR)'], array(maintenance.maintenance_by_device).map(d=>[d.device_name,fmt(d.maintenance_count),fmt(d.avg_cost)]))] });
   }
   for (const { device, data } of telemetry) {
-    if (kind === 'ice_production' && device.device_type !== 'device3') continue;
+    if (deviceTypeFor(kind) && device.device_type !== deviceTypeFor(kind)) continue;
     const metrics = [['Recorded readings', readingCount(data)]];
     const ice = device.device_type === 'device3' ? iceProductionSummary(data) : null;
     if (ice) metrics.push(['Harvest cycles', ice.harvests], ['Estimated ice (kg)', ice.estimatedKg], ['Configured kg / harvest', ice.factor]);
@@ -195,7 +208,7 @@ export function storedReport(record, devices = []) {
   if (kind === 'gas_consumption' && Array.isArray(data.gas_report?.cylinders)) return makeReport({ ...common, gas: data.gas_report.cylinders });
   if (kind === 'alerts_summary') return makeReport({ ...common, alerts: data });
   if (kind === 'maintenance_report') return makeReport({ ...common, maintenance: data });
-  if (['device_performance', 'ice_production'].includes(kind)) {
+  if (isReadingsKind(kind)) {
     const report = makeReport({ ...common, telemetry: array(data.devices).filter(d => d.analytics && Object.keys(d.analytics).length).map(d => {
       const a = d.analytics;
       const known = devices.find(x => x.device_id === d.device_id);

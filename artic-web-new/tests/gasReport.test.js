@@ -60,3 +60,21 @@ test('saved reports are grouped by type in report-type order, including older an
   assert.deepEqual(groups.map(g => [g.title, g.reports.length]), [['Operations overview', 1], ['Maintenance review', 2], ['Gas cylinders', 1], ['Temperature analysis', 1], ['Mystery kind', 1]]);
   assert.equal(reportTypeOf('compliance_report').title, 'Operational review');
 });
+
+test('equipment-type reports cover only their equipment and keep their own title', async () => {
+  const { equipmentFor, isReadingsKind, reportTypes } = await import('../src/lib/reports/reportModel.js');
+  const devices = [{ device_id: 'R1', device_type: 'device1' }, { device_id: 'C1', device_type: 'device4' }, { device_id: 'G1', device_type: 'gas_cylinder' }, { device_id: 'I1', device_type: 'device3' }];
+  assert.deepEqual(equipmentFor('refrigeration', devices).map(d => d.device_id), ['R1']);
+  assert.deepEqual(equipmentFor('compressor', devices).map(d => d.device_id), ['C1']);
+  assert.deepEqual(equipmentFor('device_performance', devices).map(d => d.device_id), ['R1', 'C1', 'I1']);
+  assert.ok(isReadingsKind('pressure') && isReadingsKind('device_performance') && !isReadingsKind('gas_consumption') && !isReadingsKind('alerts_summary'));
+  const data = { temperature_analytics: { labels: ['2026-12-01'], avg_air_temperature: [3.5] } };
+  const report = makeReport({ kind: 'refrigeration', start: '2026-12-01', end: '2026-12-01', telemetry: [
+    { device: { device_id: 'R1', name: 'Cold room', device_type: 'device1' }, data },
+    { device: { device_id: 'C1', name: 'Compressor', device_type: 'device4' }, data: {} },
+  ] });
+  assert.equal(report.title, 'Refrigeration');
+  assert.deepEqual(report.sections.map(s => s.title), ['Cold room']);
+  assert.deepEqual(reportTypes.filter(t => t.group === 'equipment').map(t => t.title), ['Equipment performance', 'Refrigeration', 'Temperature zones', 'Ice production', 'Compressors', 'Pressure', 'Gas cylinders']);
+  assert.equal(groupSavedReports([{ report_type: 'compressor' }, { report_type: 'refrigeration' }]).map(g => g.title).join(), 'Refrigeration,Compressors');
+});

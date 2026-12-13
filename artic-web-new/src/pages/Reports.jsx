@@ -6,7 +6,7 @@ import { useDevices } from '../useDevices';
 import { Empty, Panel, Spinner } from '../components/bits';
 import { TrendChart } from '../components/PerformanceCharts';
 import { dateWindow } from '../lib/telemetry/details';
-import { chartStatistics, chartCoverage, fmt, groupSavedReports, makeReport, reportGroups, reportTypes, reportTypeOf, scopeToDevices, storedReport } from '../lib/reports/reportModel';
+import { chartStatistics, chartCoverage, equipmentFor, fmt, groupSavedReports, isReadingsKind, makeReport, reportGroups, reportTypes, reportTypeOf, scopeToDevices, storedReport } from '../lib/reports/reportModel';
 import { gasHistoryDays, gasPayload } from '../lib/reports/gasReport';
 import { liveData } from '../lib/gas/gasLiveData';
 import './Reports.css';
@@ -44,8 +44,9 @@ export default function Reports() {
   const [builtKey, setBuiltKey] = useState('');
   const scopedReport = reportScope === scope.current ? report : null;
   const stale = scopedReport && configKey !== builtKey;
-  const equipment = (devices || []).filter(d => kind === 'ice_production' ? d.device_type === 'device3' : kind === 'gas_consumption' ? d.device_type === 'gas_cylinder' : kind === 'device_performance' ? d.device_type !== 'gas_cylinder' : true);
-  const perEquipment = ['device_performance', 'ice_production', 'gas_consumption'].includes(kind);
+  const equipment = equipmentFor(kind, devices || []);
+  const kindInfo = reportTypes.find(t => t.id === kind);
+  const perEquipment = isReadingsKind(kind) || kind === 'gas_consumption';
   const chosen = equipment.filter(d => !picked || picked.includes(String(d.id)));
   const togglePick = id => setPicked(p => { const cur = p || equipment.map(d => String(d.id)); const next = cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id]; return next.length === equipment.length ? null : next; });
   const [source, setSource] = useState(null); // platform-neutral data saved with the report (gas)
@@ -95,7 +96,7 @@ export default function Reports() {
         const rows = await pool(selected, device => api.post('/gas/readings/', { business_id: bid, device_id: device.id, days }, token));
         rows.forEach((r, i) => r.error ? errors.push(`${selected[i].name}: gas readings could not be loaded (${r.error.message}).`) : gas.push(gasPayload(selected[i], liveData(r.value))));
       }
-      if (['device_performance', 'ice_production'].includes(kind)) {
+      if (isReadingsKind(kind)) {
         const rows = await pool(selected, device => api.get(`/device-metrics/?${new URLSearchParams({ device_id: device.device_id, company_id: bid, start_date: new Date(`${dates.start}T00:00:00`).toISOString(), end_date: new Date(`${dates.end}T23:59:59.999`).toISOString() })}`, token));
         rows.forEach((r, i) => r.error ? errors.push(`${selected[i].name}: telemetry could not be loaded (${r.error.message}).`) : telemetry.push({ device: selected[i], data: r.value }));
       }
@@ -160,7 +161,7 @@ export default function Reports() {
         {reportGroups.map(g => <section key={g.id} className="reports-type-group" aria-label={`${g.title} reports`}><h3>{g.title}<span>{g.detail}</span></h3><div className="reports-type-list">{reportTypes.filter(t => t.group === g.id).map(t => <button key={t.id} type="button" className={`reports-type ${kind === t.id ? 'selected' : ''}`} aria-pressed={kind === t.id} onClick={() => { setKind(t.id); setPicked(null); }}><strong>{t.title}</strong><span>{t.detail}</span></button>)}</div></section>)}
         <fieldset className="reports-period"><legend>Reporting period</legend><div className="seg">{[7, 30, 90].map(n => <button key={n} onClick={() => setDates(dateWindow(n))} type="button">{n} days</button>)}</div><label>From<input type="date" value={dates.start} onChange={e => setDates(d => ({ ...d, start: e.target.value }))} /></label><label>To<input type="date" value={dates.end} min={dates.start} onChange={e => setDates(d => ({ ...d, end: e.target.value }))} /></label></fieldset>
         {devices && equipment.length > 0 && <fieldset className="reports-equipment"><legend>Equipment <span>{chosen.length} of {equipment.length} selected</span></legend>
-          <label className="reports-checkbox"><input type="checkbox" checked={!picked} ref={el => { if (el) el.indeterminate = !!picked && picked.length > 0; }} onChange={() => setPicked(picked ? null : [])} /><strong>{kind === 'ice_production' ? 'All ice machines' : 'All equipment'}</strong></label>
+          <label className="reports-checkbox"><input type="checkbox" checked={!picked} ref={el => { if (el) el.indeterminate = !!picked && picked.length > 0; }} onChange={() => setPicked(picked ? null : [])} /><strong>{kindInfo?.noun ? `All ${kindInfo.noun}` : 'All equipment'}</strong></label>
           <div className="reports-equipment-list">{equipment.map(d => <label key={d.id} className="reports-checkbox"><input type="checkbox" checked={!picked || picked.includes(String(d.id))} onChange={() => togglePick(String(d.id))} /><span>{d.name}<small>{d.device_id}</small></span></label>)}</div>
         </fieldset>}
         <fieldset className="reports-format"><legend>Download as</legend>
@@ -168,8 +169,7 @@ export default function Reports() {
           <label className={format === 'xlsx' ? 'selected' : ''}><input type="radio" name="report-format" value="xlsx" checked={format === 'xlsx'} onChange={() => setFormat('xlsx')} /><span><strong>Excel data</strong><small>The readings and tables, one sheet per section</small></span></label>
         </fieldset>
         <button className="btn flame reports-preview-button" disabled={busy || !devices || !!devicesError || !datesValid(dates) || (equipment.length > 0 && !chosen.length) || (perEquipment && !equipment.length)} onClick={preview}>{busy ? 'Preparing report…' : 'Preview report'}</button>
-        {kind === 'ice_production' && devices && !equipment.length && <p className="reports-notice">No ice machines are linked to this account. <Link to="/devices">Add an ice machine</Link> to start collecting production data.</p>}
-        {kind === 'gas_consumption' && devices && !equipment.length && <p className="reports-notice">No gas cylinders are linked to this account. <Link to="/devices">Add a gas scale</Link> to start recording gas use.</p>}
+        {kindInfo?.noun && devices && !equipment.length && <p className="reports-notice">No {kindInfo.noun} are linked to this account. <Link to="/devices">Add equipment</Link> to start collecting readings for this report.</p>}
         <p className="reports-footnote">Use up to 366 days. Only recorded data is included.</p>
       </aside>
       <section className="reports-preview" aria-label="Report preview" aria-busy={busy}>
