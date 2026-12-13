@@ -1,4 +1,5 @@
 import '../widgets/app_tone.dart';
+import '../services/api_auth.dart';
 import '../device_journal/bottle_scan_history.dart';
 import '../services/offline_read_client.dart';
 import '../widgets/offline_snapshot_banner.dart';
@@ -1690,7 +1691,7 @@ class ApiService {
   static Future<List<Device>> getDevices(int companyId, {OfflineReadClient? reader}) async {
     final response = await (reader?.get ?? http.get)(
       Uri.parse('${baseUrl}api/companies/$companyId/devices/'),
-      headers: {'Content-Type': 'application/json'},
+      headers: await ApiAuth.headers(),
     ).timeout(const Duration(seconds: 20));
 
     if (response.statusCode == 200) {
@@ -1723,7 +1724,7 @@ class ApiService {
 
     final response = await (reader?.get ?? http.get)(
       uri,
-      headers: {'Content-Type': 'application/json'},
+      headers: await ApiAuth.headers(),
     ).timeout(const Duration(seconds: 20));
 
     if (response.statusCode == 200) {
@@ -1754,7 +1755,7 @@ class ApiService {
 
     final response = await (reader?.get ?? http.get)(
       uri,
-      headers: {'Content-Type': 'application/json'},
+      headers: await ApiAuth.headers(),
     ).timeout(const Duration(seconds: 20));
 
     if (response.statusCode == 200) {
@@ -1767,7 +1768,7 @@ class ApiService {
   static Future<Map<String, dynamic>> getDeviceDetail(String deviceId, {OfflineReadClient? reader}) async {
     final response = await (reader?.get ?? http.get)(
       Uri.parse('${baseUrl}api/devices/$deviceId/'),
-      headers: {'Content-Type': 'application/json'},
+      headers: await ApiAuth.headers(),
     ).timeout(const Duration(seconds: 20));
 
     if (response.statusCode == 200) {

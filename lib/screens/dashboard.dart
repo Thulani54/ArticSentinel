@@ -1,4 +1,5 @@
 import '../widgets/app_tone.dart';
+import '../services/api_auth.dart';
 import '../widgets/mobile_forms.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -281,7 +282,7 @@ class _ArticDashboardState extends State<ArticDashboard> {
       final response = await http.get(
         Uri.parse(
             '${Constants.articBaseUrl2}latest-device-data/${Constants.myBusiness.businessUid}/'),
-        headers: {'Content-Type': 'application/json'},
+        headers: await ApiAuth.headers(),
       );
 
       if (response.statusCode == 200) {
@@ -312,7 +313,7 @@ class _ArticDashboardState extends State<ArticDashboard> {
 
       final response = await http.get(
         Uri.parse(url),
-        headers: {'Content-Type': 'application/json'},
+        headers: await ApiAuth.headers(),
       );
 
       if (response.statusCode == 200) {
@@ -346,7 +347,7 @@ class _ArticDashboardState extends State<ArticDashboard> {
 
       final response = await http.get(
         Uri.parse(url),
-        headers: {'Content-Type': 'application/json'},
+        headers: await ApiAuth.headers(),
       );
 
       if (response.statusCode == 200) {
@@ -370,7 +371,7 @@ class _ArticDashboardState extends State<ArticDashboard> {
       final response = await http.get(
         Uri.parse(
             '${Constants.articBaseUrl2}get_devices_by_client/$business_uid/'),
-        headers: {'Content-Type': 'application/json'},
+        headers: await ApiAuth.headers(),
       );
 
       if (response.statusCode == 200) {

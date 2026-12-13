@@ -1,4 +1,5 @@
 import '../widgets/app_tone.dart';
+import '../services/api_auth.dart';
 import '../services/shared_preferences.dart';
 import '../widgets/app_empty_state.dart';
 import '../widgets/mobile_screen.dart';
@@ -71,7 +72,7 @@ class DevicePerformanceApiService {
     try {
       final response = await http.get(
         Uri.parse('${baseUrl}get_devices_by_client/$businessId/'),
-        headers: {'Content-Type': 'application/json'},
+        headers: await ApiAuth.headers(),
       );
 
       if (response.statusCode == 200) {
@@ -238,7 +239,7 @@ class TemperatureAnalysisApiService {
 
       final response = await http.get(
         Uri.parse(url),
-        headers: {'Content-Type': 'application/json'},
+        headers: await ApiAuth.headers(),
       );
 
       if (response.statusCode == 200) {
@@ -323,7 +324,7 @@ class AlertsSummaryApiService {
 
       final response = await http.get(
         Uri.parse(url),
-        headers: {'Content-Type': 'application/json'},
+        headers: await ApiAuth.headers(),
       );
 
       if (response.statusCode == 200) {
@@ -490,7 +491,7 @@ class ReportApiService {
 
       final response = await http.post(
         Uri.parse(url),
-        headers: {'Content-Type': 'application/json'},
+        headers: await ApiAuth.headers(),
         body: json.encode({
           'report_type': reportType,
           'report_name': reportName,
@@ -531,7 +532,7 @@ class ReportApiService {
 
       final response = await http.get(
         Uri.parse(url),
-        headers: {'Content-Type': 'application/json'},
+        headers: await ApiAuth.headers(),
       );
 
       if (response.statusCode == 200) {
@@ -553,7 +554,7 @@ class ReportApiService {
 
       final response = await http.get(
         Uri.parse(url),
-        headers: {'Content-Type': 'application/json'},
+        headers: await ApiAuth.headers(),
       );
 
       if (response.statusCode == 200) {
@@ -572,7 +573,7 @@ class ReportApiService {
 
       final response = await http.delete(
         Uri.parse(url),
-        headers: {'Content-Type': 'application/json'},
+        headers: await ApiAuth.headers(),
       );
 
       if (response.statusCode == 200) {
