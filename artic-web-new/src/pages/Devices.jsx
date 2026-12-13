@@ -1,3 +1,4 @@
+import { parseIceFactor } from '../lib/iceOutput';
 import Modal from '../components/Modal';
 // Device management: table of all devices with add / edit / delete. The form
 // mirrors the backend serializer — note `floor` is NOT NULL in Postgres even
@@ -45,6 +46,7 @@ function DeviceForm({ initial, onDone, onCancel }) {
       capacity: form.capacity === '' ? null : Number(form.capacity),
     };
     try {
+      payload.ice_kg_per_harvest = form.device_type === 'device3' ? parseIceFactor(form.ice_kg_per_harvest) : null;
       if (editing) {
         await api.updateDevice(business.business_uid, { ...payload, id: initial.id }, token);
       } else {
@@ -88,6 +90,11 @@ function DeviceForm({ initial, onDone, onCancel }) {
                 ))}
               </select>
             </div>
+            {form.device_type === 'device3' && <div className="full">
+              <label htmlFor="ice-kg-per-harvest">Kilograms per harvest</label>
+              <input id="ice-kg-per-harvest" type="number" min="0.001" max="10000" step="0.001" value={form.ice_kg_per_harvest ?? ''} onChange={set('ice_kg_per_harvest')} placeholder="Enter measured weight" />
+              <p>Weigh a complete harvest. Estimated output = harvests × this weight. Leave blank to disable; reports use the current setting.</p>
+            </div>}
             <div>
               <label htmlFor="devices-field-4">Capacity (kg)</label>
               <input id="devices-field-4" type="number" step="any" value={form.capacity ?? ''} onChange={set('capacity')} />

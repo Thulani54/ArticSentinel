@@ -1,3 +1,4 @@
+import { iceKg } from '../lib/iceOutput';
 // Device Performance analytics for one device, laid out per device type the
 // way the production (Flutter) screen does it: a monitor header with health,
 // current readings, named trend charts and a statistics table. Every chart
@@ -70,6 +71,7 @@ function IceMachine({ data, latest, count }) {
   const harvestRows = harvestDaily ? dailyTotals(hourlyHarvests, ['harvest_count']) : hourlyHarvests;
   return <>
     <MonitorHeader title="Ice machine monitor" subtitle={`${format(count)} readings · ${s.total_harvests ?? 0} harvests in this period`} health={health(data.real_time_insights)} />
+    <p><strong>Estimated ice in this period: {iceKg(s.estimated_ice_kg)}</strong> · {s.ice_kg_per_harvest == null ? 'Set kilograms per harvest on the device dashboard.' : `Using the current setting of ${iceKg(s.ice_kg_per_harvest)} per harvest. Actual batch weight may vary.`}</p>
     {latest && <><h3 className="section-title">Current readings</h3><KeyMetrics type="device3" latest={latest} /></>}
     <div className="chart-pair">
       <TrendChart title="Temperature trends" unit="°C" rows={seriesRows(data.temperature_analytics, sensors.map((x) => x.key))} fields={sensors} />

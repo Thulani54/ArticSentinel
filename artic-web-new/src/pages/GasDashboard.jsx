@@ -29,7 +29,8 @@ import {
   trailingBurnPerDay,
 } from '../lib/gas/gasCore';
 import { thresholdsFromConfig, useGasData } from '../lib/gas/useGasData';
-import { downloadGasCsv, downloadGasPdf } from '../lib/gas/gasReports';
+import ReportPdfPreview from '../components/ReportPdfPreview';
+import { buildGasPdf, downloadGasCsv, downloadGasPdf } from '../lib/gas/gasReports';
 
 const RANGES = [30, 60, 90];
 
@@ -66,6 +67,8 @@ export default function GasDashboard({ device }) {
 function GasDashboardBody({ device, data, config, saveConfig, onSetup }) {
   const [range, setRange] = useState(30);
   const [exporting, setExporting] = useState(false);
+  const [pdfPreview, setPdfPreview] = useState(null);
+  const [reportError, setReportError] = useState('');
   const now = useNow();
 
   const band = bandFor(data.currentLevelPct, config ? thresholdsFromConfig(config) : undefined);
@@ -80,12 +83,24 @@ function GasDashboardBody({ device, data, config, saveConfig, onSetup }) {
   const { emptyBy } = daysRemaining(data.currentNetKg, burn, now);
 
   async function exportPdf() {
-    setExporting(true);
+    setExporting(true); setReportError('');
     try {
       await downloadGasPdf(device, data, perf, range);
+    } catch (error) {
+      setReportError(`Could not create the report: ${error.message}`);
     } finally {
       setExporting(false);
     }
+  }
+
+  async function previewReport() {
+    setExporting(true); setReportError('');
+    try {
+      const doc = await buildGasPdf(device, data, perf, range);
+      setPdfPreview(doc.output('blob'));
+    } catch (error) {
+      setReportError(`Could not prepare the preview: ${error.message}`);
+    } finally { setExporting(false); }
   }
 
   return (
@@ -278,24 +293,29 @@ function GasDashboardBody({ device, data, config, saveConfig, onSetup }) {
         )}
       </Panel>
 
-      <Panel className="mt16" eyebrow="Reports" title="Export">
+      <Panel className="mt16" eyebrow="Reports" title="Gas consumption report">
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <button className="btn primary" disabled={exporting} onClick={exportPdf}>
             {exporting ? 'Preparing…' : `Download PDF (last ${range}d)`}
           </button>
+          <button className="btn" disabled={exporting} onClick={previewReport}>Preview report</button>
           <button className="btn" onClick={() => downloadGasCsv(device, data)}>
             Download CSV
           </button>
         </div>
         <p className="s ink2" style={{ fontSize: 12, marginTop: 10 }}>
-          PDF summarises the selected {range}-day window; CSV contains the full reading series.
+          Review consumption, cumulative usage, estimate coverage and the daily ledger for the selected {range} days. CSV contains the full reading series.
         </p>
       </Panel>
 
+      {reportError && <p className="form-err" role="alert">{reportError}</p>}
+      {pdfPreview && <ReportPdfPreview blob={pdfPreview} title={`${device.name} · Gas report`} filename={`gas-report-${device.device_id.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`} onClose={() => setPdfPreview(null)} />}
       <div className="mt16">
         <GasSetupPanel
           config={config}
           latestGrossKg={data.live ? data.latestRaw?.gross_kg ?? null : null}
+          rawGrossKg={data.live ? data.latestRaw?.raw_gross_kg ?? null : null}
+          readingIsFresh={data.live && !data.isOffline && data.latest && Date.now() - data.latest.at.getTime() <= 60000 && data.latest.at.getTime() <= Date.now() + 30000}
           onSave={saveConfig}
         />
       </div>

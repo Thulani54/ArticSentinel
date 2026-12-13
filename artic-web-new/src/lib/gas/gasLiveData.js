@@ -34,7 +34,7 @@ export function liveData(resp) {
     alerts: deriveGasAlerts(readings, spec, thresholdsFromConfig(config)),
     pricePerKg: config.price_per_kg,
     latest,
-    latestRaw: resp.latest, // gross weight, battery, rssi, fw as the scale sent them
+    latestRaw: resp.latest, // adjusted gross weight plus original raw_gross_kg, battery, rssi and firmware
     isOffline: !latest || Date.now() - latest.at.getTime() > OFFLINE_AFTER_MS,
     currentNetKg: latest ? netGasKg(latest.weightKg, spec.tareKg) : null,
     currentLevelPct: latest ? levelPercent(latest.weightKg, spec.tareKg, spec.fullKg) : null,

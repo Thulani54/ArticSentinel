@@ -73,7 +73,7 @@ export { spanDays };
  * One chart card. `fields` is [{key, name}] in fixed colour order (slot n is
  * always the same entity). With 2+ series the legend doubles as toggles.
  */
-export function TrendChart({ title, eyebrow, unit = '', rows, fields, axis = 'label', type = 'line', initialKeys, height = 260 }) {
+export function TrendChart({ title, eyebrow, unit = '', rows, fields, axis = 'label', type = 'line', initialKeys, height = 260, tickFormatter }) {
   const available = useMemo(
     () => fields.filter((f) => rows.some((r) => typeof r[f.key] === 'number')),
     [fields, rows],
@@ -129,7 +129,7 @@ export function TrendChart({ title, eyebrow, unit = '', rows, fields, axis = 'la
           <ResponsiveContainer width="100%" height="100%">
             <Chart data={rows} margin={{ top: 8, right: 10, left: 0, bottom: 0 }} barCategoryGap="20%">
               <CartesianGrid vertical={false} stroke={INK.grid} />
-              <XAxis dataKey={axis} tickFormatter={tick} ticks={dayTicks} interval={dayTicks ? 0 : 'preserveStartEnd'} minTickGap={dayTicks ? 4 : 36} tick={{ fontSize: 10.5, fill: INK.muted }} tickLine={false} axisLine={{ stroke: INK.axis }} />
+              <XAxis dataKey={axis} tickFormatter={tickFormatter || tick} ticks={dayTicks} interval={dayTicks ? 0 : 'preserveStartEnd'} minTickGap={dayTicks ? 4 : 36} tick={{ fontSize: 10.5, fill: INK.muted }} tickLine={false} axisLine={{ stroke: INK.axis }} />
               <YAxis width={52} tick={{ fontSize: 10.5, fill: INK.muted }} tickLine={false} axisLine={false}
                 allowDecimals={type !== 'bar'}
                 domain={type === 'bar' ? [0, 'auto'] : ['auto', 'auto']} tickFormatter={(v) => `${fmt(v, 1)}${suffix}`} />

@@ -282,13 +282,13 @@ export default function MaintenanceDetail({ id, users, onClose, onChange }) {
                 onClick={async () => {
                   setError("");
                   try {
-                    await api.download(
-                      `/maintenance/reports/${id}/pdf/?business_id=${bid}`,
-                      "GET",
-                      null,
-                      token,
-                      `maintenance-${id}.pdf`,
-                    );
+                    const [detail, findings] = await Promise.all([
+                      api.get(`/maintenance/${id}/`, token),
+                      api.get(`/maintenance/${id}/observations/`, token),
+                    ]);
+                    if (!detail.maintenance || !Array.isArray(findings.observations)) throw new Error('The full report data is unavailable. Please retry.');
+                    const { downloadMaintenancePdf } = await import('../lib/operations/maintenanceReports');
+                    downloadMaintenancePdf({ record: detail.maintenance, observations: findings.observations });
                   } catch (e) {
                     setError(e.message);
                   }

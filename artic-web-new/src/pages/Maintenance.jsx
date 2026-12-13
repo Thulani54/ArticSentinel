@@ -127,13 +127,10 @@ function MaintenanceReports({ token, bid, onOpen }) {
                     onClick={async () => {
                       setError("");
                       try {
-                        await api.download(
-                          `/maintenance/reports/${year}/${r.month}/summary-pdf/`,
-                          "POST",
-                          { business_id: bid },
-                          token,
-                          `maintenance-${year}-${r.month}.pdf`,
-                        );
+                        const data = await api.get(`/maintenance/reports/${year}/${r.month}/records/?business_id=${bid}`, token);
+                        if (!Array.isArray(data.maintenance_records)) throw new Error('The monthly report data is unavailable. Please retry.');
+                        const { downloadMaintenancePdf } = await import('../lib/operations/maintenanceReports');
+                        downloadMaintenancePdf({ year: Number(year), month: Number(r.month), records: data.maintenance_records });
                       } catch (e) {
                         setError(e.message);
                       }

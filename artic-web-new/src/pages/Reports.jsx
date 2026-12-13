@@ -1,217 +1,176 @@
-// Reports — alert summary for a window, report history from the backend, and
-// a client-side PDF generator that registers each report via
-// api/reports/generate/ (same contract as lib/screens/reports.dart).
-
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { useDevices } from '../useDevices';
-import { Empty, Panel, Spinner, fmtDay } from '../components/bits';
+import { Empty, Panel, Spinner } from '../components/bits';
+import { TrendChart } from '../components/PerformanceCharts';
+import { dateWindow } from '../lib/telemetry/details';
+import { chartStatistics, chartCoverage, fmt, makeReport, reportTypes, scopeToDevices, storedReport } from '../lib/reports/reportModel';
+import './Reports.css';
 
-const iso = (d) => d.toISOString().slice(0, 10);
-
-async function buildAndDownloadPdf(name, window_, alertSummary, devices, maintenance, generatedBy) {
-  const { default: jsPDF } = await import('jspdf');
-  const autoTable = (await import('jspdf-autotable')).default;
-
-  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
-  const W = doc.internal.pageSize.getWidth();
-
-  doc.setFillColor(34, 43, 69);
-  doc.rect(0, 0, W, 84, 'F');
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(17);
-  doc.text(name, 40, 40);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10);
-  doc.setTextColor(203, 213, 225);
-  doc.text(`Period: ${window_.start} → ${window_.end} · Generated ${new Date().toLocaleString()} by ${generatedBy}`, 40, 62);
-
-  doc.setTextColor(30, 41, 59);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
-  doc.text('Alert summary', 40, 116);
-  const os = alertSummary?.overall_statistics ?? {};
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10);
-  [
-    `Total alerts: ${os.total_alerts ?? 0} (active ${os.active_alerts ?? 0}, resolved ${os.resolved_alerts ?? 0})`,
-    `High severity: ${os.high_count ?? 0} · Critical: ${os.critical_count ?? 0} · Affected devices: ${os.affected_devices ?? 0}`,
-    `Average resolution time: ${os.avg_resolution_time_minutes ? Math.round(os.avg_resolution_time_minutes) + ' min' : '—'}`,
-  ].forEach((l, i) => doc.text(l, 40, 136 + i * 15));
-
-  autoTable(doc, {
-    startY: 196,
-    head: [['Device', 'Device ID', 'Type', 'Online', 'Location']],
-    body: devices.map((d) => [d.name, d.device_id, d.device_type, d.is_online ? 'Yes' : 'No', d.location || '—']),
-    styles: { fontSize: 8, cellPadding: 3 },
-    headStyles: { fillColor: [34, 43, 69] },
-    alternateRowStyles: { fillColor: [246, 248, 251] },
-  });
-
-  doc.save(`${name.toLowerCase().replace(/\s+/g, '-')}-${window_.start}.pdf`);
-  return Math.max(1, doc.getNumberOfPages());
+async function pool(items, run, concurrency = 3) {
+  const result = new Array(items.length); let cursor = 0;
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (cursor < items.length) { const i = cursor++; try { result[i] = { value: await run(items[i]) }; } catch (error) { result[i] = { error }; } }
+  })); return result;
 }
+const datesValid = ({ start, end }) => /^\d{4}-\d{2}-\d{2}$/.test(start) && /^\d{4}-\d{2}-\d{2}$/.test(end) && start <= end && (new Date(end) - new Date(start)) / 86400000 < 366;
 
 export default function Reports() {
   const { token, business, user } = useAuth();
-  const { devices } = useDevices();
-  const [history, setHistory] = useState(null);
-  const [summary, setSummary] = useState(null);
-  const [error, setError] = useState(null);
-  const [days, setDays] = useState(30);
-  const [generating, setGenerating] = useState(false);
-
+  const { devices, error: devicesError, refresh: refreshDevices } = useDevices();
+  const [kind, setKind] = useState('comprehensive_analytics');
+  const [dates, setDates] = useState(() => dateWindow(30));
+  const [picked, setPicked] = useState(null); // null = all equipment for the report type
+  const [format, setFormat] = useState('pdf');
+  const [report, setReport] = useState(null);
+  const [reportScope, setReportScope] = useState('');
+  const [busy, setBusy] = useState(false), [exporting, setExporting] = useState(false);
+  const [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [history, setHistory] = useState(null), [historyError, setHistoryError] = useState('');
+  const [historyScope, setHistoryScope] = useState('');
+  const [historyDownload, setHistoryDownload] = useState('');
+  const [query, setQuery] = useState(''), [includeData, setIncludeData] = useState(false);
+  const generation = useRef(0);
   const bid = business.business_uid;
-
-  const refresh = useCallback(async () => {
-    setError(null);
-    try {
-      const end = new Date();
-      const start = new Date(end.getTime() - days * 86400000);
-      const [h, s] = await Promise.all([
-        api.get(`/reports/history/${bid}/?limit=25`, token),
-        api.get(`/alerts/summary/?business_id=${bid}&start_date=${iso(start)}&end_date=${iso(end)}`, token),
-      ]);
-      setHistory(h.reports ?? []);
-      setSummary(s);
-    } catch (e) {
-      setError(e.message);
-    }
-  }, [token, bid, days]);
-
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
-
-  async function generate() {
-    setGenerating(true);
-    try {
-      const end = new Date();
-      const start = new Date(end.getTime() - days * 86400000);
-      const window_ = { start: iso(start), end: iso(end) };
-      const name = `Comprehensive Analytics Report — ${fmtDay(end)}`;
-      const pages = await buildAndDownloadPdf(
-        name,
-        window_,
-        summary,
-        devices ?? [],
-        null,
-        user?.email || user?.username || 'ArticSentinel',
-      );
-      // Register the report so it appears in history, like the Flutter app.
-      await api.post(
-        '/reports/generate/',
-        {
-          report_type: 'comprehensive_analytics',
-          report_name: name,
-          business_id: bid,
-          device_ids: (devices ?? []).map((d) => d.device_id),
-          start_date: start.toISOString(),
-          end_date: end.toISOString(),
-          period: days === 1 ? 'Last 24 Hours' : `Last ${days} Days`,
-          include_charts: true,
-          include_raw_data: false,
-          report_data: { alerts: summary?.overall_statistics ?? {} },
-          generated_by: user?.email || user?.username || 'web',
-          page_count: pages,
-          file_size: '52KB',
-        },
-        token,
-      );
-      await refresh();
-    } catch (e) {
-      window.alert(`Report generation failed: ${e.message}`);
-    } finally {
-      setGenerating(false);
-    }
+  const scope = useRef(''); scope.current = `${bid}:${token}`;
+  const visibleHistory = historyScope === scope.current ? history : null;
+  const configKey = JSON.stringify([bid, kind, dates, picked ? [...picked].sort() : 'all']);
+  const [builtKey, setBuiltKey] = useState('');
+  const scopedReport = reportScope === scope.current ? report : null;
+  const stale = scopedReport && configKey !== builtKey;
+  const equipment = (devices || []).filter(d => kind === 'ice_production' ? d.device_type === 'device3' : kind === 'device_performance' ? d.device_type !== 'gas_cylinder' : true);
+  const chosen = equipment.filter(d => !picked || picked.includes(String(d.id)));
+  const togglePick = id => setPicked(p => { const cur = p || equipment.map(d => String(d.id)); const next = cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id]; return next.length === equipment.length ? null : next; });
+  const gasDevices = (devices || []).filter(d => d.device_type === 'gas_cylinder');
+  async function loadHistory() {
+    setHistoryError('');
+    const requestScope = scope.current;
+    setHistory(null);
+    try { const h = await api.get(`/reports/history/${encodeURIComponent(bid)}/?limit=100`, token); if (requestScope === scope.current) { setHistory(h.reports || []); setHistoryScope(requestScope); } }
+    catch (e) { if (requestScope === scope.current) { setHistoryError(e.message); setHistory([]); setHistoryScope(requestScope); } }
   }
-
-  const os = summary?.overall_statistics;
-
-  return (
-    <>
-      <div className="page-head">
-        <div>
-          <div className="eyebrow">Insights</div>
-          <h1 className="page-title">Reports</h1>
-          <p className="page-sub">Analytics summaries and generated report history.</p>
-        </div>
-        <div style={{ display: 'flex', gap: 10 }}>
-          <div className="seg">
-            {[7, 30, 90].map((d) => (
-              <button key={d} className={d === days ? 'on' : ''} onClick={() => setDays(d)}>
-                {d}d
-              </button>
-            ))}
-          </div>
-          <button className="btn flame" onClick={generate} disabled={generating || !devices}>
-            {generating ? 'Generating…' : 'Generate PDF report'}
-          </button>
-        </div>
-      </div>
-
-      {error && <div className="form-err">{error}</div>}
-
-      {os && (
-        <div className="tiles">
-          <div className="tile">
-            <div className="eyebrow">Alerts ({days}d)</div>
-            <div className="v">{os.total_alerts ?? 0}</div>
-          </div>
-          <div className="tile">
-            <div className="eyebrow">Active</div>
-            <div className="v" style={{ color: 'var(--flame)' }}>{os.active_alerts ?? 0}</div>
-          </div>
-          <div className="tile">
-            <div className="eyebrow">High / critical</div>
-            <div className="v">{(os.high_count ?? 0) + (os.critical_count ?? 0)}</div>
-          </div>
-          <div className="tile">
-            <div className="eyebrow">Avg resolution</div>
-            <div className="v">
-              {os.avg_resolution_time_minutes ? Math.round(os.avg_resolution_time_minutes) : '—'}
-              {os.avg_resolution_time_minutes ? <span className="unit">min</span> : ''}
-            </div>
-          </div>
-        </div>
-      )}
-
-      <Panel title="Report history">
-        {!history && <Spinner />}
-        {history && history.length === 0 && <Empty>No reports generated yet.</Empty>}
-        {history && history.length > 0 && (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Type</th>
-                  <th>Period</th>
-                  <th>Devices</th>
-                  <th>Generated</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {history.map((r) => (
-                  <tr key={r.id}>
-                    <td style={{ fontWeight: 600 }}>{r.report_name}</td>
-                    <td className="ink2">{(r.report_type ?? '').replace(/_/g, ' ')}</td>
-                    <td className="ink2">{r.period}</td>
-                    <td className="ink2">{(r.device_ids ?? []).length}</td>
-                    <td className="ink2">{r.created_at ? new Date(r.created_at).toLocaleString() : '—'}</td>
-                    <td>
-                      <span className={`chip ${r.status === 'completed' ? 'good' : 'warn'}`}>{r.status}</span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
-    </>
-  );
+  useEffect(() => {
+    generation.current++;
+    setBusy(false);
+    setReport(null);
+    setReportScope('');
+    setBuiltKey('');
+    setHistory(null);
+    setHistoryScope('');
+    setHistoryError('');
+    setPicked(null);
+    loadHistory();
+    return () => { generation.current++; };
+  }, [token, bid]);
+  async function preview() {
+    if (!datesValid(dates)) { setError('Choose a valid date range of up to 366 days.'); return; }
+    const current = ++generation.current;
+    setBusy(true); setError(''); setNotice('');
+    const snapshotKey = configKey;
+    const requestScope = scope.current;
+    const selected = chosen;
+    const subset = picked ? selected.map(d => d.device_id) : null;
+    try {
+      const params = new URLSearchParams({ business_id: bid, start_date: dates.start, end_date: dates.end });
+      const wantsAlerts = ['comprehensive_analytics', 'alerts_summary'].includes(kind);
+      const wantsMaintenance = ['comprehensive_analytics', 'maintenance_report'].includes(kind);
+      const sources = await Promise.allSettled([
+        wantsAlerts ? api.get(`/alerts/summary/?${params}`, token).then(a => scopeToDevices(a, subset)) : null,
+        wantsMaintenance ? api.get(`/maintenance/report/?${params}`, token).then(m => scopeToDevices(m, subset)) : null,
+      ]);
+      const errors = [];
+      sources.forEach((s, i) => { if (s.status === 'rejected') errors.push(`${i === 0 ? 'Alert' : 'Maintenance'} data could not be loaded: ${s.reason.message}`); });
+      const telemetry = [];
+      if (['device_performance', 'ice_production'].includes(kind)) {
+        const rows = await pool(selected, device => api.get(`/device-metrics/?${new URLSearchParams({ device_id: device.device_id, company_id: bid, start_date: new Date(`${dates.start}T00:00:00`).toISOString(), end_date: new Date(`${dates.end}T23:59:59.999`).toISOString() })}`, token));
+        rows.forEach((r, i) => r.error ? errors.push(`${selected[i].name}: telemetry could not be loaded (${r.error.message}).`) : telemetry.push({ device: selected[i], data: r.value }));
+      }
+      const next = makeReport({ kind, ...dates, devices: selected, alerts: sources[0].value, maintenance: sources[1].value, telemetry, errors, company: business.business_name || business.name || 'Your operation', generatedBy: user?.email || user?.username || 'Artic Sentinel' });
+      if (subset) next.sections.forEach(s => { if (/^Company-wide/.test(s.note || '')) s.note += ' Totals and trends cover the whole company; equipment tables list only the selected equipment.'; });
+      if (current === generation.current && requestScope === scope.current) {
+        setReport(next); setReportScope(requestScope); setBuiltKey(snapshotKey);
+      }
+    } catch (e) { if (current === generation.current) setError(e.message); }
+    finally { if (current === generation.current) setBusy(false); }
+  }
+  async function saveHistory(extra) {
+    await api.post('/reports/generate/', { report_type: report.kind, report_name: `${report.title} · ${report.start} to ${report.end}${format === 'xlsx' ? ' (Excel)' : ''}`, business_id: bid, device_ids: report.devices, start_date: new Date(`${report.start}T00:00:00`).toISOString(), end_date: new Date(`${report.end}T23:59:59.999`).toISOString(), period: `${report.start} to ${report.end}`, report_data: { report_snapshot: report }, generated_by: report.generatedBy, ...extra }, token);
+    await loadHistory();
+  }
+  async function download() {
+    if (!report || stale || exporting) return;
+    setExporting(true); setError(''); setNotice('');
+    const what = format === 'xlsx' ? 'Excel file' : 'PDF';
+    try {
+      let saved, info;
+      if (format === 'xlsx') {
+        const { downloadReportXlsx, reportSheets } = await import('../lib/reports/reportXlsx');
+        const bytes = downloadReportXlsx(report, `artic-sentinel-${report.kind}-${report.start}-${report.end}.xlsx`);
+        const sheets = reportSheets(report).length;
+        info = `${sheets} sheets · ${(bytes / 1024).toFixed(1)} KB`;
+        saved = { include_charts: false, include_raw_data: true, page_count: sheets, file_size: `${(bytes / 1024).toFixed(1)}KB` };
+      } else {
+        const { buildReportPdf } = await import('../lib/reports/reportPdf');
+        const doc = buildReportPdf(report, { includeData });
+        const bytes = doc.output('arraybuffer').byteLength;
+        doc.save(`artic-sentinel-${report.kind}-${report.start}-${report.end}.pdf`);
+        info = `${doc.getNumberOfPages()} pages · ${(bytes / 1024).toFixed(1)} KB`;
+        saved = { include_charts: true, include_raw_data: includeData, page_count: doc.getNumberOfPages(), file_size: `${(bytes / 1024).toFixed(1)}KB` };
+      }
+      try { await saveHistory(saved); setNotice(`${what} downloaded · ${info}`); }
+      catch (e) { setNotice(`Your ${what} was downloaded, but could not be added to report history: ${e.message}`); }
+    } catch (e) { setError(`Could not create the ${what}: ${e.message}`); }
+    finally { setExporting(false); }
+  }
+  async function downloadSaved(row, as = 'pdf') {
+    const id = row.report_id || row.id;
+    setHistoryDownload(`${id}:${as}`); setHistoryError('');
+    try {
+      const record = await api.get(`/reports/${encodeURIComponent(id)}/`, token);
+      const snapshot = storedReport(record, devices || []);
+      const name = `artic-sentinel-saved-${String(id).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+      if (as === 'xlsx') { const { downloadReportXlsx } = await import('../lib/reports/reportXlsx'); downloadReportXlsx(snapshot, `${name}.xlsx`); }
+      else { const { buildReportPdf } = await import('../lib/reports/reportPdf'); buildReportPdf(snapshot, { includeData: !!record.include_raw_data }).save(`${name}.pdf`); }
+    } catch (e) { setHistoryError(e.message); }
+    finally { setHistoryDownload(''); }
+  }
+  const filteredHistory = (visibleHistory || []).filter(r => `${r.report_name} ${r.report_type} ${r.period}`.toLowerCase().includes(query.toLowerCase()));
+  return <div className="reports-workspace">
+    <header className="reports-heading"><div><h1 className="page-title">Reports</h1><p className="page-sub">Turn equipment readings into a clear record of your operation.</p></div><span className="reports-export-note">PDF reports &amp; Excel data</span></header>
+    {devicesError && <div className="form-err" role="alert">Equipment could not be loaded: {devicesError} <button className="btn sm" onClick={refreshDevices}>Retry</button></div>}
+    <div className="reports-builder">
+      <aside className="reports-controls" aria-label="Report configuration">
+        <h2>Build a report</h2>
+        <div className="reports-type-list">{reportTypes.map(t => <button key={t.id} type="button" className={`reports-type ${kind === t.id ? 'selected' : ''}`} aria-pressed={kind === t.id} onClick={() => { setKind(t.id); setPicked(null); }}><strong>{t.title}</strong><span>{t.detail}</span></button>)}</div>
+        <fieldset className="reports-period"><legend>Reporting period</legend><div className="seg">{[7, 30, 90].map(n => <button key={n} onClick={() => setDates(dateWindow(n))} type="button">{n} days</button>)}</div><label>From<input type="date" value={dates.start} onChange={e => setDates(d => ({ ...d, start: e.target.value }))} /></label><label>To<input type="date" value={dates.end} min={dates.start} onChange={e => setDates(d => ({ ...d, end: e.target.value }))} /></label></fieldset>
+        {devices && equipment.length > 0 && <fieldset className="reports-equipment"><legend>Equipment <span>{chosen.length} of {equipment.length} selected</span></legend>
+          <label className="reports-checkbox"><input type="checkbox" checked={!picked} ref={el => { if (el) el.indeterminate = !!picked && picked.length > 0; }} onChange={() => setPicked(picked ? null : [])} /><strong>{kind === 'ice_production' ? 'All ice machines' : 'All equipment'}</strong></label>
+          <div className="reports-equipment-list">{equipment.map(d => <label key={d.id} className="reports-checkbox"><input type="checkbox" checked={!picked || picked.includes(String(d.id))} onChange={() => togglePick(String(d.id))} /><span>{d.name}<small>{d.device_id}</small></span></label>)}</div>
+        </fieldset>}
+        <fieldset className="reports-format"><legend>Download as</legend>
+          <label className={format === 'pdf' ? 'selected' : ''}><input type="radio" name="report-format" value="pdf" checked={format === 'pdf'} onChange={() => setFormat('pdf')} /><span><strong>PDF report</strong><small>Charts, findings and summaries</small></span></label>
+          <label className={format === 'xlsx' ? 'selected' : ''}><input type="radio" name="report-format" value="xlsx" checked={format === 'xlsx'} onChange={() => setFormat('xlsx')} /><span><strong>Excel data</strong><small>The readings and tables, one sheet per section</small></span></label>
+        </fieldset>
+        {gasDevices.length > 0 && <details className="reports-gas-list"><summary>Gas cylinder reports ({gasDevices.length})</summary><p>Open a cylinder to preview its consumption analysis and PDF.</p>{gasDevices.map(d => <Link key={d.id} to={`/devices/${d.id}#gas-report`}>{d.name}<span>{d.device_id}</span></Link>)}</details>}
+        <button className="btn flame reports-preview-button" disabled={busy || !devices || !!devicesError || !datesValid(dates) || (equipment.length > 0 && !chosen.length) || (['device_performance', 'ice_production'].includes(kind) && !equipment.length)} onClick={preview}>{busy ? 'Preparing report…' : 'Preview report'}</button>
+        {kind === 'ice_production' && devices && !equipment.length && <p className="reports-notice">No ice machines are linked to this account. <Link to="/devices">Add an ice machine</Link> to start collecting production data.</p>}
+        <p className="reports-footnote">Use up to 366 days. Only recorded data is included.</p>
+      </aside>
+      <section className="reports-preview" aria-label="Report preview" aria-busy={busy}>
+        {error && <div className="form-err" role="alert">{error}</div>}{notice && <div className="reports-notice" role="status">{notice}</div>}
+        {busy ? <div className="reports-blank"><Spinner /><h2>Preparing your report</h2><p>Loading the selected period and checking data availability.</p></div> : !scopedReport ? <div className="reports-blank"><svg viewBox="0 0 140 120" width="140" height="120" fill="none" aria-hidden="true"><rect x="26" y="8" width="88" height="104" rx="10" fill="var(--panel, white)" stroke="#c3d2db" strokeWidth="2"/><path d="M42 27h43M42 37h28M42 91h58" stroke="#607686" strokeWidth="3" strokeLinecap="round"/><path d="M46 81V66M65 81V55M84 81V46" stroke="#2a78d6" strokeWidth="9" strokeLinecap="round"/><path d="m40 61 20-17 20 4 21-22" stroke="#eb6834" strokeWidth="3" strokeLinecap="round"/></svg><h2>{devices?.length === 0 ? 'Your reports start with equipment' : 'A clearer view of your operation'}</h2><p>{devices?.length === 0 ? 'Add a device to start collecting readings. You can still review company alerts and maintenance.' : 'Choose a report, equipment and period to preview trends, then download a PDF report or the data in Excel.'}</p>{devices?.length === 0 && <Link className="btn" to="/devices">Add equipment</Link>}</div> : <>
+          <div className="reports-preview-toolbar"><div><h2>{report.title}</h2><p>{report.start} to {report.end} · {report.company}</p></div><button className="btn flame" disabled={exporting || stale || !report.sections.length} onClick={download}>{exporting ? 'Exporting…' : format === 'xlsx' ? 'Download Excel' : 'Download PDF'}</button></div>
+          {format === 'pdf' ? <label className="reports-checkbox"><input type="checkbox" checked={includeData} onChange={e => setIncludeData(e.target.checked)} />Include source data tables in PDF</label> : <p className="reports-footnote">The Excel file holds the data behind this preview: a summary sheet, then one sheet per section with every chart series and table.</p>}
+          {stale && <p className="reports-notice" role="status">Your selections changed. Preview the report again before downloading.</p>}
+          {report.errors.length > 0 && <div className="reports-warning"><strong>Some data is unavailable</strong>{report.errors.map((e, i) => <p key={i}>{e}</p>)}<button className="btn sm" onClick={preview}>Retry loading report</button><p>These gaps will be disclosed in the PDF.</p></div>}
+          {report.sections.length > 1 && <nav className="reports-outline" aria-label="Report sections"><span>In this report</span>{report.sections.map((s,i)=><a key={i} href={`#report-section-${i}`}>{s.title}</a>)}</nav>}
+          {report.sections.map((s, i) => <section className="reports-section" id={`report-section-${i}`} key={`${builtKey}-${i}`}><h2>{s.title}</h2><p className="reports-section-note">{s.note}</p>{s.insights?.length > 0 && <div className="reports-findings"><h3>What needs attention</h3><ul>{s.insights.map((insight,j)=><li key={j}>{insight}</li>)}</ul></div>}<dl className="reports-metrics">{s.metrics.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{fmt(value)}</dd></div>)}</dl>{s.charts.map((c, j) => <div className="reports-chart" key={j}><TrendChart title={c.title} rows={c.rows} fields={c.fields} type={c.type} unit={c.unit} height={240} tickFormatter={v => String(v ?? '')} /><details><summary>View chart statistics</summary><div className="table-wrap"><table><thead><tr><th>Series</th><th>Available buckets</th><th>Minimum</th><th>Mean</th><th>Maximum</th><th>Last bucket</th></tr></thead><tbody>{chartStatistics(c).map((x,n) => <tr key={x.name}><td>{x.name}</td><td>{x.count} / {c.rows.length}</td><td>{fmt(x.min)}</td><td>{fmt(x.mean)}</td><td>{fmt(x.max)}</td><td>{fmt(chartCoverage(c)[n].latest)}</td></tr>)}</tbody></table></div></details></div>)}{s.tables.map((t, j) => <details className="reports-data-table" key={j}><summary>{t.title} ({t.rows.length})</summary>{t.rows.length ? <div className="table-wrap"><table><thead><tr>{t.heads.map(h => <th key={h}>{h}</th>)}</tr></thead><tbody>{t.rows.map((r, k) => <tr key={k}>{r.map((v, n) => <td key={n}>{v ?? 'Not available'}</td>)}</tr>)}</tbody></table></div> : <Empty>No recorded entries in this period.</Empty>}</details>)}</section>)}
+          {!report.sections.length && <Empty>No data could be loaded. Retry or choose another report.</Empty>}
+        </>}
+      </section>
+    </div>
+    <Panel title="Report history" className="reports-history" actions={<button className="btn sm" onClick={loadHistory}>Refresh</button>}><label className="reports-search">Find a report<input type="search" placeholder="Search name, type or period" value={query} onChange={e => setQuery(e.target.value)} /></label>{historyError && <p className="form-err" role="alert">{historyError}</p>}{visibleHistory === null ? <Spinner /> : !filteredHistory.length ? <Empty>{query ? 'No reports match your search.' : 'Your generated reports will appear here.'}</Empty> : <div className="table-wrap"><table><thead><tr><th>Report</th><th>Period</th><th>Equipment</th><th>Generated</th><th>Status</th><th>Export</th></tr></thead><tbody>{filteredHistory.map(r => <tr key={r.id || r.report_id}><td><strong>{r.report_name}</strong><span className="reports-history-type">{reportTypes.find(t => t.id === r.report_type)?.title || r.report_type?.replaceAll('_', ' ')}</span></td><td>{r.period}</td><td>{(r.device_ids || []).length}</td><td>{r.generated_at || r.created_at ? new Date(r.generated_at || r.created_at).toLocaleString() : 'Not available'}</td><td><span className={`chip ${r.status === 'completed' ? 'good' : 'warn'}`}>{r.status || 'Unknown'}</span></td><td><div className="reports-history-actions"><button className="btn sm" disabled={!!historyDownload} onClick={() => downloadSaved(r)}>{historyDownload === `${r.report_id || r.id}:pdf` ? 'Exporting…' : 'PDF'}</button><button className="btn sm" disabled={!!historyDownload} onClick={() => downloadSaved(r, 'xlsx')}>{historyDownload === `${r.report_id || r.id}:xlsx` ? 'Exporting…' : 'Excel'}</button></div></td></tr>)}</tbody></table></div>}</Panel>
+  </div>;
 }

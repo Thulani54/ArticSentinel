@@ -1,3 +1,5 @@
+import { missingIceSensors, iceSensorMessage } from '../lib/iceSensorHealth';
+import { iceKg } from '../lib/iceOutput';
 // Per-device dashboard sections, following the production (Flutter) dashboard:
 // System Performance Overview tiles, Key Metrics cards and a Detailed Metrics
 // layout for each device type — reading tiles with today's min/max,
@@ -35,6 +37,7 @@ const STATUS_TONE = {
   maintenance_required: 'critical',
   critical: 'critical',
   offline: 'critical',
+  sensor_data_missing: 'warning',
 };
 
 // ------------------------------------------------------------------- icons
@@ -64,9 +67,10 @@ function Icon({ name, size = 18 }) {
 }
 
 // -------------------------------------------------- performance overview
-export function PerformanceOverview({ latest, uptimePct, activeAlerts }) {
-  const score = num(latest?.performanceScore);
-  const status = latest?.systemStatus;
+export function PerformanceOverview({ latest, uptimePct, activeAlerts, type }) {
+  const missing = type === 'device3' && missingIceSensors(latest).length > 0;
+  const score = missing ? null : num(latest?.performanceScore);
+  const status = missing ? 'sensor_data_missing' : latest?.systemStatus;
   const tone = STATUS_TONE[status] || 'neutral';
   const tiles = [
     { icon: 'gauge', value: score == null ? '—' : `${Math.round(score)}/100`, label: 'Performance score' },
@@ -131,9 +135,10 @@ export function KeyMetrics({ type, latest }) {
     ];
   } else if (type === 'device3') {
     cards = [
-      { icon: 'ice', tone: 'red', title: 'Ice temperature', value: deg(latest.ice_temp), sub: 'Current ice bin temperature', note: num(latest.ice_temp) > 0 ? 'Check cooling' : 'Normal', noteTone: num(latest.ice_temp) > 0 ? 'crit' : undefined },
+      { icon: 'ice', tone: 'red', title: 'Ice temperature', value: deg(latest.ice_temp), sub: 'Current ice bin temperature', note: num(latest.ice_temp) == null ? 'No valid reading' : num(latest.ice_temp) > 0 ? 'Check cooling' : 'Normal', noteTone: num(latest.ice_temp) > 0 ? 'crit' : undefined },
       { icon: 'therm', tone: 'navy', title: 'High side temp', value: deg(latest.hs_temp), sub: 'Compressor discharge' },
       { icon: 'snow', tone: 'blue', title: 'Low side temp', value: deg(latest.ls_temp), sub: 'Evaporator temperature' },
+      { icon: 'weight', tone: 'blue', title: 'Estimated ice today', value: iceKg(latest.estimated_ice_kg), sub: latest.ice_kg_per_harvest == null ? 'Set kilograms per harvest below' : `${iceKg(latest.ice_kg_per_harvest)} per harvest`, note: 'Calculated estimate' },
       { icon: 'gear', tone: 'navy', title: 'Harvest switch', value: latest.harvsw ? 'Active' : 'Inactive', sub: latest.harvsw ? 'Harvesting ice' : 'Ice forming', note: `${latest.harvest_count ?? 0} harvests today` },
       { icon: 'water', tone: 'amber', title: 'Water level', value: fixed(latest.wtrlvl, '%', 0), sub: 'Reservoir level' },
     ];
@@ -382,4 +387,9 @@ export function DetailedMetrics({ type, latest }) {
   }
 
   return null;
+}
+
+export function IceSensorNotice({ latest }) {
+  const message = iceSensorMessage(latest);
+  return message ? <div className="form-err" role="status"><strong>Temperature readings unavailable</strong><p>{message}</p></div> : null;
 }

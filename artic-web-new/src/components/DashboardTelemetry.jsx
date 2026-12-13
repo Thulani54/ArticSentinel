@@ -1,3 +1,4 @@
+import IceOutputPanel from './IceOutputPanel';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CartesianGrid, Line, LineChart, Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis, Legend } from 'recharts';
@@ -8,7 +9,7 @@ import { Panel, Empty, Spinner } from './bits';
 import { chartSeries, telemetryProfile, latestFields, displayReading } from '../lib/telemetry/dashboard';
 import { isGasCylinderType } from '../lib/gas/gasCore';
 import { SERIES as COLORS, tooltipStyle } from '../lib/palette';
-import { DetailedMetrics, KeyMetrics, PerformanceOverview } from './DeviceOverview';
+import { DetailedMetrics, KeyMetrics, PerformanceOverview, IceSensorNotice } from './DeviceOverview';
 import DeviceBoard from './DeviceBoard';
 
 const DETAILED_TYPES = new Set(['device1', 'device2', 'device3', 'device4', 'device5', 'device7']);
@@ -61,8 +62,10 @@ export default function DashboardTelemetry({ devices, latestByDevice = {}, activ
     <div className="telemetry-heading"><div><h2>Inside your operation</h2><p>Readings and activity for every device type, including offline equipment.</p></div><Link className="btn sm" to={`/devices/${selected.id}`}>Equipment details</Link></div>
     <div className="telemetry-controls"><label className="device-select">Equipment<select aria-label="Chart equipment" value={selected.device_id} onChange={event => setSelection(event.target.value)}>{candidates.map(d => <option key={d.id} value={d.device_id}>{d.name} · {deviceTypeLabel(d.device_type)}{d.is_online ? ' · Online' : ' · Offline'}</option>)}</select></label>{!gas && <><div className="seg" aria-label="Chart time range">{[['today', 'Today'], ['week', '7 days']].map(([value, label]) => <button key={value} aria-pressed={range === value} className={range === value ? 'on' : ''} onClick={() => setRange(value)}>{label}</button>)}</div><button className="btn sm" onClick={() => setRevision(v => v + 1)}>Refresh graphs</button></>}</div>
     <DeviceBoard device={selected} latest={latest} />
+    {selected.device_type === 'device3' && <IceOutputPanel key={selected.id} device={selected} latest={current || latest} onSaved={() => setRevision(v => v + 1)} />}
     {gas ? <GasDashboard key={selected.id} device={selected} /> : error ? <div className="form-err" role="alert">Graphs could not load: {error}. Use Refresh graphs to try again.</div> : !data || data.requestedDeviceId !== selected.device_id ? <Spinner /> : <>
-      <PerformanceOverview latest={latest} uptimePct={uptimeToday(data, selected.device_id, current)} activeAlerts={activeAlerts} />
+      {selected.device_type === 'device3' && <IceSensorNotice latest={latest} />}
+      <PerformanceOverview type={selected.device_type} latest={latest} uptimePct={uptimeToday(data, selected.device_id, current)} activeAlerts={activeAlerts} />
       {detailed && <><KeyMetrics type={selected.device_type} latest={latest} /><h2 className="section-title">Detailed metrics · {deviceTypeLabel(selected.device_type)}</h2><DetailedMetrics type={selected.device_type} latest={latest} /><h2 className="section-title mt16">Trends</h2></>}
       {!detailed && fields.length > 0 && <Panel title="Latest device readings" eyebrow={current?.time ? `Last reported ${new Date(current.time).toLocaleString()}` : 'No readings received'}><div className="readouts">{fields.map(([key, label, unit]) => <div className="readout" key={key}><div className="eyebrow">{label}</div><div className="v">{displayReading(current?.[key], unit)}</div></div>)}</div><p className="hint">Last reported values may be historical when equipment is offline.</p></Panel>}
       <div className="chart-pair mt16">
