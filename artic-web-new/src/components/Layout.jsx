@@ -113,6 +113,15 @@ function GearIcon() {
   );
 }
 
+function BagIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M5 8h14l-1.2 12.2a1 1 0 0 1-1 .8H7.2a1 1 0 0 1-1-.8L5 8z" />
+      <path d="M9 8V6a3 3 0 0 1 6 0v2" />
+    </svg>
+  );
+}
+
 // Same order as the Flutter drawer (layouts/main_layout.dart).
 const NAV_ITEMS = [
   { to: '/', end: true, icon: <GridIcon />, label: 'Dashboard' },
@@ -122,6 +131,7 @@ const NAV_ITEMS = [
   { to: '/devices', icon: <GaugeIcon />, label: 'Device Management' },
   { to: '/control', icon: <BoltIcon />, label: 'Control' },
   { to: '/reports', icon: <DocIcon />, label: 'Reports' },
+  { to: '/store-admin', icon: <BagIcon />, label: 'Store' },
   { to: '/alerts', icon: <BellIcon />, label: 'Notifications' },
   { to: '/maintenance', icon: <WrenchIcon />, label: 'Maintenance' },
   { to: '/access', icon: <PeopleIcon />, label: 'Access Management' },
@@ -136,7 +146,8 @@ export default function Layout() {
   const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 1050px)').matches);
   const drawer = useRef(null);
   const trigger = useRef(null);
-  const current = NAV_ITEMS.find(item => item.to === location.pathname)?.label || 'Equipment details';
+  const current = NAV_ITEMS.find(item => item.to === location.pathname)?.label
+    || NAV_ITEMS.find(item => item.to !== '/' && location.pathname.startsWith(`${item.to}/`))?.label || 'Equipment details';
   useEffect(() => {
     const query = window.matchMedia('(max-width: 1050px)');
     const change = () => { setMobile(query.matches); setOpen(false); };

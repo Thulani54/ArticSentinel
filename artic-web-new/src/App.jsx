@@ -17,6 +17,11 @@ const Control = lazy(() => import('./pages/Control'));
 const Access = lazy(() => import('./pages/Access'));
 const Settings = lazy(() => import('./pages/Settings'));
 const PlatformAdmin = lazy(() => import('./pages/PlatformAdmin'));
+const shopPage = name => lazy(() => import('./pages/store/Shop').then(m => ({ default: m[name] })));
+const adminPage = name => lazy(() => import('./pages/store/StoreAdmin').then(m => ({ default: m[name] })));
+const ShopLayout = shopPage('ShopLayout'), StoreHome = shopPage('StoreHome'), StorePage = shopPage('StorePage'), ProductPage = shopPage('ProductPage');
+const CartPage = shopPage('CartPage'), CheckoutPage = shopPage('CheckoutPage'), OrderPage = shopPage('OrderPage'), MyOrders = shopPage('MyOrders');
+const StoreOrders = adminPage('StoreOrders'), StoreOrder = adminPage('StoreOrder'), StoreProducts = adminPage('StoreProducts'), StoreSettings = adminPage('StoreSettings');
 
 function RequireAuth({ children }) {
   const { auth } = useAuth();
@@ -35,6 +40,16 @@ export default function App() {
         path="/login"
         element={<Login />}
       />
+      {/* Public shop: no sign-in needed. */}
+      <Route path="/store" element={<ShopLayout />}>
+        <Route index element={<StoreHome />} />
+        <Route path="cart" element={<CartPage />} />
+        <Route path="checkout" element={<CheckoutPage />} />
+        <Route path="orders" element={<MyOrders />} />
+        <Route path="order/:reference" element={<OrderPage />} />
+        <Route path=":slug" element={<StorePage />} />
+        <Route path=":slug/p/:id" element={<ProductPage />} />
+      </Route>
       <Route
         element={
           <RequireAuth>
@@ -55,6 +70,10 @@ export default function App() {
         <Route path="/access" element={<Access />} />
         <Route path="/roles" element={<Access />} />
         <Route path="/settings" element={<Settings />} />
+        <Route path="/store-admin" element={<StoreOrders />} />
+        <Route path="/store-admin/orders/:reference" element={<StoreOrder />} />
+        <Route path="/store-admin/products" element={<StoreProducts />} />
+        <Route path="/store-admin/settings" element={<StoreSettings />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes></Suspense>
