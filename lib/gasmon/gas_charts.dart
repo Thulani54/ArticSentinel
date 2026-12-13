@@ -76,6 +76,7 @@ class GasBurnBarChart extends StatelessWidget {
                 showTitles: true,
                 reservedSize: 40,
                 interval: interval,
+                maxIncluded: false,
                 getTitlesWidget: (v, meta) => Padding(
                   padding: const EdgeInsets.only(right: 6),
                   child: Text(_compact(v),
@@ -91,6 +92,8 @@ class GasBurnBarChart extends StatelessWidget {
                   final i = v.toInt();
                   if (i < 0 ||
                       i >= points.length ||
+                      (i != points.length - 1 &&
+                          points.length - 1 - i < labelEvery) ||
                       ((i % labelEvery != 0) && i != points.length - 1)) {
                     return const SizedBox.shrink();
                   }
@@ -182,6 +185,7 @@ class GasCostLineChart extends StatelessWidget {
                 showTitles: true,
                 reservedSize: 44,
                 interval: _niceInterval(maxY),
+                maxIncluded: false,
                 getTitlesWidget: (v, meta) => Padding(
                   padding: const EdgeInsets.only(right: 6),
                   child: Text('$kCurrency${_compact(v)}',
@@ -196,7 +200,10 @@ class GasCostLineChart extends StatelessWidget {
                 interval: labelEvery,
                 getTitlesWidget: (v, meta) {
                   final i = v.toInt();
-                  if (i < 0 || i >= points.length) {
+                  if (i < 0 ||
+                      i >= points.length ||
+                      (i != points.length - 1 &&
+                          points.length - 1 - i < labelEvery)) {
                     return const SizedBox.shrink();
                   }
                   return Padding(

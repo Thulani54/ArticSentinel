@@ -1,3 +1,4 @@
+import '../ice_output/ice_output.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:iconsax/iconsax.dart';
@@ -87,6 +88,7 @@ class _DeviceEditorScreenState extends State<DeviceEditorScreen> {
       'min': fmt(_d.targetTempMin),
       'max': fmt(_d.targetTempMax),
       'rate': fmt(_d.electricityRate),
+      'iceKg': fmt(_d.iceKgPerHarvest),
       'manufacturer': _d.manufacturer ?? '',
       'model': _d.model ?? '',
       'serial': _d.serialNumber ?? '',
@@ -128,6 +130,11 @@ class _DeviceEditorScreenState extends State<DeviceEditorScreen> {
   /// Every section's rules, so a problem in a hidden section is still caught.
   ({int step, String message})? _problem() {
     if (_t('name').isEmpty) return (step: 0, message: 'Enter a device name.');
+    if (_type == 'device3') {
+      try { parseIceFactor(_t('iceKg')); } on FormatException catch (e) {
+        return (step: 1, message: e.message);
+      }
+    }
     if (_hasRange) {
       final lo = _num('min'), hi = _num('max');
       if ((_t('min').isEmpty) != (_t('max').isEmpty)) {
@@ -181,6 +188,7 @@ class _DeviceEditorScreenState extends State<DeviceEditorScreen> {
       targetTempMin: _hasRange ? _num('min') : _d.targetTempMin,
       targetTempMax: _hasRange ? _num('max') : _d.targetTempMax,
       phaseType: _isGas ? _d.phaseType : _phase,
+      iceKgPerHarvest: _type == 'device3' ? parseIceFactor(_t('iceKg')) : null,
       electricityRate: _hasPower ? _num('rate') : _d.electricityRate,
       voltage: _d.voltage,
       manufacturer: _opt('manufacturer'),
@@ -378,6 +386,11 @@ class _DeviceEditorScreenState extends State<DeviceEditorScreen> {
                     ? 'The safe range flags readings that drift, and helps the AI assistant judge this unit.'
                     : 'Whether this device is in service, and how it is supplied.'),
         _serviceSwitch(),
+        if (_type == 'device3') ...[
+          _label('Ice output'),
+          _field('iceKg', 'Kilograms per harvest', numeric: true,
+            helper: 'Weigh a complete harvest. Output is estimated as harvests × this weight. Leave blank to disable; reports use the current setting.'),
+        ],
         if (_hasRange) ..._rangeSettings(),
         if (!_isGas && _hasPower) ...[
           _label('Supply'),
@@ -585,7 +598,8 @@ class _DeviceEditorScreenState extends State<DeviceEditorScreen> {
                   (key == 'name' && problem.message.contains('name')) ||
                       ((key == 'min' || key == 'max') &&
                           problem.message.contains('emperature')) ||
-                      (key == 'rate' && problem.message.contains('rate'));
+                      (key == 'rate' && problem.message.contains('rate')) ||
+                      (key == 'iceKg' && problem.message.contains('harvest'));
               if (mine) return problem.message;
             }
             return null;

@@ -217,17 +217,40 @@ List<DayPoint> dailySeries(
   ];
 }
 
+/// Select calendar days after calculating usage, retaining the preceding
+/// measurement needed by the first day. Matches the web report period.
+List<DayPoint> dailyUsageForRange(
+  List<GasReading> readings, {
+  required double pricePerKg,
+  required int rangeDays,
+  DateTime? now,
+}) {
+  final at = now ?? DateTime.now();
+  final start = DateTime(at.year, at.month, at.day)
+      .subtract(Duration(days: math.max(1, rangeDays) - 1));
+  return dailySeries(
+    readings.where((r) => !r.at.isAfter(at)).toList(),
+    pricePerKg: pricePerKg,
+  ).where((p) => !p.day.isBefore(start)).toList();
+}
+
 /// Weekly buckets (starting Monday) — used for the 60/90-day views where 90
 /// daily bars would be too dense.
 List<DayPoint> weeklySeries(
   List<GasReading> readings, {
   required double pricePerKg,
 }) {
-  final daily = dailySeries(readings, pricePerKg: pricePerKg);
+  return weeklyUsagePoints(dailySeries(readings, pricePerKg: pricePerKg));
+}
+
+/// Group an already selected daily series without adding out-of-period days.
+List<DayPoint> weeklyUsagePoints(List<DayPoint> daily) {
   final kg = <DateTime, double>{};
+  final costs = <DateTime, double>{};
   for (final p in daily) {
     final weekStart = p.day.subtract(Duration(days: p.day.weekday - 1));
     kg[weekStart] = (kg[weekStart] ?? 0) + p.kg;
+    costs[weekStart] = (costs[weekStart] ?? 0) + p.cost;
   }
   final starts = kg.keys.toList()..sort();
   return [
@@ -235,7 +258,7 @@ List<DayPoint> weeklySeries(
       DayPoint(
         day: s,
         kg: kg[s]!,
-        cost: costOf(consumptionKg: kg[s]!, pricePerKg: pricePerKg),
+        cost: costs[s]!,
       ),
   ];
 }

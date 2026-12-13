@@ -8,6 +8,7 @@ import '../widgets/mobile_forms.dart';
 import 'package:flutter/material.dart';
 
 import 'gas_api.dart';
+import 'scale_calibration.dart';
 import 'gas_core.dart';
 import 'gas_theme.dart';
 import 'gas_widgets.dart';
@@ -19,11 +20,17 @@ class GasCylinderSetupDialog extends StatelessWidget {
     required this.config,
     required this.onSave,
     this.scaleGrossKg,
+    this.rawGrossKg,
+    this.readingIsFresh = false,
+    this.refreshReading,
   });
 
   final GasConfig config;
   final Future<void> Function(GasConfig) onSave;
   final double? scaleGrossKg;
+  final double? rawGrossKg;
+  final bool readingIsFresh;
+  final Future<double> Function()? refreshReading;
 
   @override
   Widget build(BuildContext context) => MobileDialog(
@@ -61,6 +68,9 @@ class GasCylinderSetupDialog extends StatelessWidget {
                         GasSetupCard(
                             config: config,
                             scaleGrossKg: scaleGrossKg,
+                            rawGrossKg: rawGrossKg,
+                            readingIsFresh: readingIsFresh,
+                            refreshReading: refreshReading,
                             onSave: onSave),
                       ],
                     ),
@@ -79,6 +89,9 @@ class GasSetupCard extends StatefulWidget {
     required this.config,
     required this.onSave,
     this.scaleGrossKg,
+    this.rawGrossKg,
+    this.readingIsFresh = false,
+    this.refreshReading,
   });
 
   final GasConfig? config;
@@ -87,6 +100,9 @@ class GasSetupCard extends StatefulWidget {
   /// Latest combined weight from the scale, for "set empty weight from a
   /// full cylinder". Null when there's no live reading.
   final double? scaleGrossKg;
+  final double? rawGrossKg;
+  final bool readingIsFresh;
+  final Future<double> Function()? refreshReading;
 
   @override
   State<GasSetupCard> createState() => _GasSetupCardState();
@@ -98,6 +114,9 @@ class _GasSetupCardState extends State<GasSetupCard> {
   final _price = TextEditingController();
   final _low = TextEditingController();
   final _warn = TextEditingController();
+  final _coefficient = TextEditingController();
+  final _knownWeight = TextEditingController();
+  double? _capturedRaw;
   bool _busy = false;
   String? _error;
   bool _saved = false;
@@ -120,7 +139,15 @@ class _GasSetupCardState extends State<GasSetupCard> {
 
   @override
   void dispose() {
-    for (final c in [_capacity, _tare, _price, _low, _warn]) {
+    for (final c in [
+      _capacity,
+      _tare,
+      _price,
+      _low,
+      _warn,
+      _coefficient,
+      _knownWeight
+    ]) {
       c.dispose();
     }
     super.dispose();
@@ -135,6 +162,8 @@ class _GasSetupCardState extends State<GasSetupCard> {
     _price.text = _fmt(c?.pricePerKg ?? kDefaultPricePerKg);
     _low.text = _fmt(c?.lowPct ?? kLowGasThresholdPct);
     _warn.text = _fmt(c?.warningPct ?? kWarningThresholdPct);
+    _coefficient.text = (c?.calibrationCoefficient ?? 1).toStringAsFixed(6);
+    _knownWeight.clear();
   }
 
   double? _num(TextEditingController c) =>
@@ -149,8 +178,44 @@ class _GasSetupCardState extends State<GasSetupCard> {
     });
   }
 
+  double? get _rawGross =>
+      _capturedRaw ??
+      widget.rawGrossKg ??
+      (widget.scaleGrossKg == null
+          ? null
+          : widget.scaleGrossKg! /
+              (widget.config?.calibrationCoefficient ?? 1));
+
+  Future<void> _calculateCoefficient() async {
+    setState(() {
+      _busy = true;
+      _saved = false;
+      _error = null;
+    });
+    try {
+      final raw = widget.refreshReading != null
+          ? await widget.refreshReading!()
+          : _rawGross;
+      if (!mounted) return;
+      final value = coefficientFromKnownWeight(_num(_knownWeight), raw);
+      if ((widget.refreshReading == null && !widget.readingIsFresh) ||
+          value == null) {
+        throw GasApiException(
+            'Use a fresh, positive scale reading and a known weight. The coefficient must be between 0.1 and 10.');
+      }
+      setState(() {
+        _capturedRaw = raw;
+        _coefficient.text = value.toStringAsFixed(6);
+      });
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   void _tareFromFullCylinder() {
-    final gross = widget.scaleGrossKg;
+    final gross = previewCalibratedWeight(_rawGross, _num(_coefficient));
     final cap = _num(_capacity);
     if (gross == null || cap == null || cap <= 0) return;
     final t = ((gross - cap) * 10).round() / 10;
@@ -170,6 +235,12 @@ class _GasSetupCardState extends State<GasSetupCard> {
   Future<void> _save() async {
     final cap = _num(_capacity), tare = _num(_tare), price = _num(_price);
     final low = _num(_low), warn = _num(_warn);
+    final coefficient = _num(_coefficient);
+    if (!validCalibrationCoefficient(coefficient)) {
+      setState(
+          () => _error = 'Calibration coefficient must be between 0.1 and 10.');
+      return;
+    }
     if ([cap, tare, price, low, warn].contains(null)) {
       setState(() => _error = 'Fill in every field with a number.');
       return;
@@ -187,6 +258,8 @@ class _GasSetupCardState extends State<GasSetupCard> {
         lowPct: low!,
         warningPct: warn!,
         isDefault: false,
+        calibrationCoefficient: coefficient!,
+        calibrationSupported: widget.config?.calibrationSupported ?? false,
       ));
       if (mounted) setState(() => _saved = true);
     } catch (e) {
@@ -199,6 +272,8 @@ class _GasSetupCardState extends State<GasSetupCard> {
   @override
   Widget build(BuildContext context) {
     final cap = _num(_capacity), tare = _num(_tare);
+    final preview = previewCalibratedWeight(_rawGross, _num(_coefficient));
+    final supported = widget.config?.calibrationSupported == true;
     final full = (cap != null && tare != null) ? cap + tare : null;
     final preset = kCylinderSizes.entries
         .where((e) => e.key.toDouble() == cap && e.value.$1 == tare)
@@ -283,6 +358,56 @@ class _GasSetupCardState extends State<GasSetupCard> {
                 ),
             ]);
           }),
+          const Divider(height: 32),
+          Text('Scale calibration', style: gasTitle(context)),
+          const SizedBox(height: 8),
+          Text(
+              'Adjusted weight = scale weight × coefficient. 1.0 leaves the weight unchanged. Empty cylinder weight is subtracted afterwards.',
+              style: gasBody(context)),
+          const SizedBox(height: 14),
+          if (supported) ...[
+            field('Calibration coefficient', _coefficient,
+                helper:
+                    'Between 0.1 and 10. Example: 1.02 increases weight by 2%.'),
+            const SizedBox(height: 12),
+            if (preview != null)
+              Text(
+                  '${_capturedRaw != null ? 'Captured' : widget.readingIsFresh ? 'Latest' : 'Last reported'} scale weight: ${_rawGross!.toStringAsFixed(3)} kg → ${preview.toStringAsFixed(3)} kg adjusted',
+                  style: gasBody(context)),
+            if (_rawGross == null)
+              Text('Connect the scale to preview an adjusted weight.',
+                  style: gasSmall(context)),
+            const SizedBox(height: 12),
+            field('Known total weight (kg)', _knownWeight,
+                helper:
+                    'Place a verified weight on the scale and wait for a stable reading. Include the cylinder if it is on the scale.'),
+            const SizedBox(height: 8),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              OutlinedButton(
+                  onPressed: !_busy &&
+                          (widget.refreshReading != null ||
+                              (widget.readingIsFresh && (_rawGross ?? 0) > 0))
+                      ? _calculateCoefficient
+                      : null,
+                  child: const Text('Calculate coefficient')),
+              TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() {
+                            _coefficient.text = '1.000000';
+                            _saved = false;
+                            _error = null;
+                          }),
+                  child: const Text('Reset to 1.0')),
+            ]),
+            Text(
+                'Saving updates this scale’s readings, history, reports and alerts. Original measurements are retained. This does not change firmware calibration or correct temperature drift.',
+                style: gasSmall(context)),
+          ] else
+            Text(
+                'Calibration is not yet available from the server. Refresh and try again.',
+                style: gasSmall(context)),
+          const SizedBox(height: 14),
           if (_error != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 10),

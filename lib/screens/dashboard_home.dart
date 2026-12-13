@@ -1,3 +1,4 @@
+import '../ice_output/ice_output_card.dart';
 import '../widgets/app_tone.dart';
 import '../device_journal/bottle_scan_history.dart';
 import '../services/offline_read_client.dart';
@@ -1943,7 +1944,7 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
         value: '${selectedDevice.iceTemp?.toStringAsFixed(1) ?? '--'}',
         unit: '°C',
         subtitle: 'Current ice bin temperature',
-        trend: selectedDevice.iceTemp != null && selectedDevice.iceTemp! < -5 ? 'Optimal' : 'Check cooling',
+        trend: selectedDevice.iceTemp == null ? 'No valid reading' : selectedDevice.iceTemp != null && selectedDevice.iceTemp! < -5 ? 'Optimal' : 'Check cooling',
         trendDirection: selectedDevice.iceTemp != null && selectedDevice.iceTemp! < -5 ? 'stable' : 'up',
         cardColor: const Color(0XFFF4F4F4),
         accentColor: _getTemperatureColor(selectedDevice.iceTemp),
@@ -1955,7 +1956,7 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
         value: '${selectedDevice.hsTemp?.toStringAsFixed(1) ?? '--'}',
         unit: '°C',
         subtitle: 'Compressor discharge',
-        trend: selectedDevice.hsTemp != null && selectedDevice.hsTemp! < 60 ? 'Normal' : 'High',
+        trend: selectedDevice.hsTemp == null ? 'No valid reading' : selectedDevice.hsTemp != null && selectedDevice.hsTemp! < 60 ? 'Normal' : 'High',
         trendDirection: selectedDevice.hsTemp != null && selectedDevice.hsTemp! < 60 ? 'stable' : 'up',
         cardColor: const Color(0XFFF4F4F4),
         accentColor: selectedDevice.hsTemp != null && selectedDevice.hsTemp! > 60 ? Tone.auto(Colors.red) : Constants.ctaColorLight,
@@ -1966,7 +1967,7 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
         value: '${selectedDevice.lsTemp?.toStringAsFixed(1) ?? '--'}',
         unit: '°C',
         subtitle: 'Evaporator temperature',
-        trend: selectedDevice.lsTemp != null && selectedDevice.lsTemp! < 0 ? 'Normal' : 'Check',
+        trend: selectedDevice.lsTemp == null ? 'No valid reading' : selectedDevice.lsTemp != null && selectedDevice.lsTemp! < 0 ? 'Normal' : 'Check',
         trendDirection: 'stable',
         cardColor: const Color(0XFFF4F4F4),
         accentColor: Tone.auto(Colors.blue),
@@ -1999,7 +2000,7 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
         value: '${selectedDevice.amps?.toStringAsFixed(1) ?? '--'}',
         unit: 'A',
         subtitle: 'Compressor current draw',
-        trend: selectedDevice.amps != null && selectedDevice.amps! < 10 ? 'Normal' : 'High',
+        trend: selectedDevice.amps == null ? 'No valid reading' : selectedDevice.amps != null && selectedDevice.amps! < 10 ? 'Normal' : 'High',
         trendDirection: selectedDevice.amps != null && selectedDevice.amps! < 10 ? 'stable' : 'up',
         cardColor: const Color(0XccF4F4F4),
         accentColor: selectedDevice.amps != null && selectedDevice.amps! < 10 ? Constants.ctaColorLight : Tone.auto(Colors.orange),
@@ -2012,7 +2013,7 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
         subtitle: selectedDevice.dailyCostEstimate != null
             ? 'R${selectedDevice.dailyCostEstimate!.toStringAsFixed(2)}/day est.'
             : 'Cost unavailable',
-        trend: selectedDevice.powerKw != null && selectedDevice.powerKw! < 2.0 ? 'Normal' : 'High',
+        trend: selectedDevice.powerKw == null ? 'No valid reading' : selectedDevice.powerKw != null && selectedDevice.powerKw! < 2.0 ? 'Normal' : 'High',
         trendDirection: selectedDevice.powerKw != null && selectedDevice.powerKw! < 2.0 ? 'stable' : 'up',
         cardColor: const Color(0XccF4F4F4),
         accentColor: selectedDevice.powerKw != null && selectedDevice.powerKw! < 2.0 ? Constants.ctaColorLight : Tone.auto(Colors.orange),
@@ -5044,6 +5045,10 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
   Widget _buildPerformanceOverview() {
     if (availableDevices.isEmpty) return const SizedBox.shrink();
     final isMobile = _isMobile(context);
+    final selected = latestDeviceDataList.where((d) => d.deviceId == selectedDeviceId).firstOrNull;
+    final sensorsMissing = selected?.missingIceTemperatureSensors.isNotEmpty ?? false;
+    final score = sensorsMissing ? null : currentPerformanceMetrics?.performanceScore;
+    final status = sensorsMissing ? 'sensor_data_missing' : currentPerformanceMetrics?.systemStatus;
 
     return Container(
       decoration: _webPanelBox(),
@@ -5102,7 +5107,7 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
                       children: [
                         _buildPerformanceMetric(
                           "Performance Score",
-                          "${currentPerformanceMetrics!.performanceScore}/100",
+                          score == null ? "—" : "$score/100",
                           _getPerformanceScoreColor(
                               currentPerformanceMetrics!.performanceScore ?? 0),
                           Icons.speed,
@@ -5110,7 +5115,7 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
                         SizedBox(height: 8),
                         _buildPerformanceMetric(
                           "System status",
-                          (currentPerformanceMetrics!.systemStatus
+                          (status
                                       ?.replaceAll('_', ' ') ??
                                   'Unknown')
                               .split(' ')
@@ -5119,7 +5124,7 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
                             return word[0].toUpperCase() + word.substring(1);
                           }).join(' '),
                           _getSystemStatusColor(
-                              currentPerformanceMetrics!.systemStatus),
+                              status),
                           Icons.stadium_outlined,
                         ),
                         SizedBox(height: 8),
@@ -5151,7 +5156,7 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
                         Expanded(
                           child: _buildPerformanceMetric(
                             "Performance Score",
-                            "${currentPerformanceMetrics!.performanceScore}/100",
+                            score == null ? "—" : "$score/100",
                             _getPerformanceScoreColor(
                                 currentPerformanceMetrics!.performanceScore ??
                                     0),
@@ -5161,7 +5166,7 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
                         Expanded(
                           child: _buildPerformanceMetric(
                             "System Status",
-                            (currentPerformanceMetrics!.systemStatus
+                            (status
                                         ?.replaceAll('_', ' ') ??
                                     'Unknown')
                                 .split(' ')
@@ -5170,7 +5175,7 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
                               return word[0].toUpperCase() + word.substring(1);
                             }).join(' '),
                             _getSystemStatusColor(
-                                currentPerformanceMetrics!.systemStatus),
+                                status),
                             Icons.stadium_outlined,
                           ),
                         ),
@@ -5281,6 +5286,7 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
       case 'high_pressure_warning':
       case 'low_pressure_warning':
         return Constants.ctaColorLight;
+      case 'sensor_data_missing':
       case 'temperature_alert':
       case 'pressure_alert':
       case 'high_pressure_alert':
@@ -6212,6 +6218,16 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (selectedDevice.missingIceTemperatureSensors.isNotEmpty) ...[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(color: Theme.of(context).colorScheme.errorContainer, borderRadius: BorderRadius.circular(16)),
+            child: Text('Temperature readings unavailable\n\nMissing: ${selectedDevice.missingIceTemperatureSensors.join(', ')}. The latest device message has invalid or missing readings. Check the probes, ADC supply and wiring. Missing values are not zero degrees.',
+              style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer)),
+          ),
+          const SizedBox(height: 16),
+        ],
         Text("Detailed Metrics - Ice Machine",
             style: GoogleFonts.inter(
                 fontSize: isMobile ? 16 : 18, fontWeight: FontWeight.w600)),
@@ -6351,6 +6367,8 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
               ),
               SizedBox(height: 24),
 
+              IceOutputCard(harvests: selectedDevice.harvestCount, factor: selectedDevice.iceKgPerHarvest),
+              const SizedBox(height: 24),
               // Status Indicators
               Text("System Status",
                   style: GoogleFonts.inter(
@@ -6410,11 +6428,12 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
   // Bar chart for Device 3 temperatures
   Widget _buildDevice3TempBarChart(LatestDeviceData device) {
     final temps = [
-      {'name': 'High Side', 'temp': device.hsTemp ?? 0.0, 'color': Tone.auto(Colors.orange)},
-      {'name': 'Low Side', 'temp': device.lsTemp ?? 0.0, 'color': Tone.auto(Colors.blue)},
-      {'name': 'Ice', 'temp': device.iceTemp ?? 0.0, 'color': Tone.auto(Colors.cyan)},
-      {'name': 'Air', 'temp': device.airTemp ?? 0.0, 'color': Constants.ctaColorLight},
-    ];
+      {'name': 'High Side', 'temp': device.hsTemp, 'color': Tone.auto(Colors.orange)},
+      {'name': 'Low Side', 'temp': device.lsTemp, 'color': Tone.auto(Colors.blue)},
+      {'name': 'Ice', 'temp': device.iceTemp, 'color': Tone.auto(Colors.cyan)},
+      {'name': 'Air', 'temp': device.airTemp, 'color': Constants.ctaColorLight},
+    ].where((t) => t['temp'] is double && (t['temp'] as double).isFinite).toList();
+    if (temps.isEmpty) return Center(child: Text('No valid temperature readings', style: GoogleFonts.inter(color: GasPalette.ink2)));
 
     final tempValues = temps.map((t) => t['temp'] as double).toList();
     final maxTemp = tempValues.isNotEmpty ? tempValues.reduce((a, b) => a > b ? a : b) : 50.0;
@@ -6639,6 +6658,9 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
 
   // Status pie chart for Device 3
   Widget _buildDevice3StatusPieChart(LatestDeviceData device) {
+    if (device.missingIceTemperatureSensors.isNotEmpty) {
+      return Text('Health score unavailable: temperature readings are missing.', style: GoogleFonts.inter(color: GasPalette.ink2));
+    }
     final harvestActive = device.harvsw == true;
     final waterLevel = device.wtrlvl ?? 0.0;
     final waterOk = waterLevel >= 20 && waterLevel <= 90;
@@ -7649,7 +7671,7 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
     if (isPhoneLayout(context)) {
       return _phoneReadingCard(title: 'Harvest Status', value: isActive ? 'Active' : 'Idle',
         icon: Iconsax.activity, color: isActive ? Tone.auto(Colors.orange) : Tone.auto(Colors.grey),
-        details: ['Last: $lastHarvestDisplay', 'Harvests (24h): ${harvestCount ?? 0}']);
+        details: ['Last: $lastHarvestDisplay', 'Harvests today: ${harvestCount ?? 0}']);
     }
     return Container(
       padding: EdgeInsets.all(16),
@@ -7691,7 +7713,7 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
                   children: [
                     Icon(Icons.repeat, size: 12, color: Tone.fg(Colors.grey[500])),
                     SizedBox(width: 4),
-                    Text("Harvests (24h): ${harvestCount ?? 0}",
+                    Text("Harvests today: ${harvestCount ?? 0}",
                         style: GoogleFonts.inter(
                             fontSize: 10, color: Tone.fg(Colors.grey[600]), fontWeight: FontWeight.w500)),
                   ],
@@ -7760,7 +7782,7 @@ class _ArticDashboardTabState extends State<ArticDashboardTab>
           ),
           SizedBox(height: 12),
           if (harvestTimes.isEmpty)
-            Text("No harvests in the last 24 hours",
+            Text("No harvests today",
                 style: GoogleFonts.inter(fontSize: 12, color: Tone.fg(Colors.grey.shade600)))
           else
             Wrap(

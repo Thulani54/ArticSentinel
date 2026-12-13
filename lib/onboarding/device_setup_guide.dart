@@ -138,6 +138,14 @@ const _guides = <String, DeviceSetupGuide>{
     ],
     settings: {SetupSetting.temperatureRange},
     presets: [RangePreset('Ice bin', -10, 0)],
+    connectSteps: [
+      SetupInstruction(Iconsax.code, 'Prepare the firmware settings',
+          'After registering, open Prepare ice firmware. Enter the installation Wi-Fi and generate this board’s own MQTT settings.'),
+      SetupInstruction(Iconsax.cpu, 'Compile and flash',
+          'Your installer copies the private header into the firmware and flashes this board. Ice machines do not use Bluetooth setup.'),
+      SetupInstruction(Iconsax.tick_circle, 'Check the connection',
+          'Power on the board, check for a fresh authenticated message, then verify the sensor readings in your dashboard.'),
+    ],
     safety: _electrical,
   ),
   'device4': DeviceSetupGuide(

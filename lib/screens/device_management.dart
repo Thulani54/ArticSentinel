@@ -1,4 +1,5 @@
 import '../widgets/app_tone.dart';
+import '../device_setup/ice_setup_screen.dart';
 import '../device_journal/bottle_scan_history.dart';
 import '../services/offline_read_client.dart';
 import '../widgets/offline_snapshot_banner.dart';
@@ -1792,6 +1793,12 @@ class DeviceDetailsDialog extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             DeviceAlertCard(device: device),
+            if (device.deviceType == 'device3' && device.id != null)
+              OutlinedButton.icon(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => IceSetupScreen(device: device))),
+                icon: const Icon(Icons.code),
+                label: const Text('Set up ice connection')),
             if (device.deviceType?.toLowerCase() == 'device7' && device.id != null)
               OutlinedButton.icon(onPressed: () => Navigator.of(context).push(MaterialPageRoute(
                 builder: (_) => BottleScanHistoryPage(deviceId: device.id!, deviceName: device.name))),
@@ -2084,6 +2091,12 @@ class DeviceDetailsDialog extends StatelessWidget {
                       SizedBox(height: 24),
 
                       DeviceAlertCard(device: device),
+            if (device.deviceType == 'device3' && device.id != null)
+              OutlinedButton.icon(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => IceSetupScreen(device: device))),
+                icon: const Icon(Icons.code),
+                label: const Text('Set up ice connection')),
                       const SizedBox(height: 24),
 
                       // Connected Unit Section with enhanced styling

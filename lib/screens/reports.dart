@@ -1,8 +1,12 @@
-import '../widgets/app_tone.dart';
 import '../services/api_auth.dart';
+import '../reports/modern_report_pdf.dart';
+import '../widgets/app_tone.dart';
 import '../services/shared_preferences.dart';
 import '../widgets/app_empty_state.dart';
 import '../widgets/mobile_screen.dart';
+import '../gasmon/gas_api.dart';
+import '../gasmon/gas_core.dart' show isGasCylinderType;
+import '../gasmon/gas_report.dart';
 import '../gasmon/gas_theme.dart';
 import '../gasmon/gas_widgets.dart';
 import '../widgets/mobile_forms.dart';
@@ -29,6 +33,8 @@ import '../constants/Constants.dart';
 import '../constants/models/device.dart';
 
 class DevicePerformanceData {
+  final Map<String, dynamic> analytics;
+  final String? dataError;
   final String deviceId;
   final String deviceName;
   final double avgTemperature;
@@ -46,6 +52,8 @@ class DevicePerformanceData {
   final List<Map<String, dynamic>>? dailyUptimeData;
 
   DevicePerformanceData({
+    this.analytics = const {},
+    this.dataError,
     required this.deviceId,
     required this.deviceName,
     required this.avgTemperature,
@@ -70,10 +78,12 @@ class DevicePerformanceApiService {
 
   static Future<List<DeviceModel3>> getDevices(int businessId) async {
     try {
-      final response = await http.get(
-        Uri.parse('${baseUrl}get_devices_by_client/$businessId/'),
-        headers: await ApiAuth.headers(),
-      );
+      final response = await http
+          .get(
+            Uri.parse('${baseUrl}get_devices_by_client/$businessId/'),
+            headers: await ApiAuth.headers(),
+          )
+          .timeout(const Duration(seconds: 25));
 
       if (response.statusCode == 200) {
         var responsedata = jsonDecode(response.body);
@@ -96,17 +106,30 @@ class DevicePerformanceApiService {
   static Future<DevicePerformanceData> getDevicePerformance({
     required String deviceId,
     required String deviceName,
+    required int companyId,
     required String startDate,
     required String endDate,
   }) async {
     try {
       final url =
-          '${baseUrl}api/devices/$deviceId/analytics/?start_date=$startDate&end_date=$endDate';
+          Uri.parse('${baseUrl}api/device-metrics/').replace(queryParameters: {
+        'device_id': deviceId,
+        'company_id': '$companyId',
+        'start_date':
+            DateTime.parse('${startDate}T00:00:00').toUtc().toIso8601String(),
+        'end_date':
+            DateTime.parse('${endDate}T23:59:59.999').toUtc().toIso8601String()
+      }).toString();
 
       final response = await http.get(
         Uri.parse(url),
-        headers: {'Content-Type': 'application/json'},
-      );
+        headers: {
+          'Content-Type': 'application/json',
+          if ((await Sharedprefs.getAuthTokenPreference())?.isNotEmpty == true)
+            'Authorization':
+                'Token ${await Sharedprefs.getAuthTokenPreference()}'
+        },
+      ).timeout(const Duration(seconds: 25));
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -152,6 +175,7 @@ class DevicePerformanceApiService {
         return DevicePerformanceData(
           deviceId: deviceId,
           deviceName: deviceName,
+          analytics: Map<String, dynamic>.from(data),
           avgTemperature: avgTemp,
           minTemperature: minTemp,
           maxTemperature: maxTemp,
@@ -189,6 +213,8 @@ class DevicePerformanceApiService {
         powerConsumption: 0.0,
         uptime: 0.0,
         healthGrade: 'N/A',
+        dataError:
+            'Readings could not be loaded. Check the connection and generate a new report.',
       );
     }
   }
@@ -237,10 +263,12 @@ class TemperatureAnalysisApiService {
       final url =
           '${baseUrl}api/devices/$deviceId/temperature-analytics/?start_date=$startDate&end_date=$endDate';
 
-      final response = await http.get(
-        Uri.parse(url),
-        headers: await ApiAuth.headers(),
-      );
+      final response = await http
+          .get(
+            Uri.parse(url),
+            headers: await ApiAuth.headers(),
+          )
+          .timeout(const Duration(seconds: 25));
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -322,10 +350,12 @@ class AlertsSummaryApiService {
       final url =
           '${baseUrl}api/alerts/summary/?business_id=$businessId&start_date=$startDate&end_date=$endDate';
 
-      final response = await http.get(
-        Uri.parse(url),
-        headers: await ApiAuth.headers(),
-      );
+      final response = await http
+          .get(
+            Uri.parse(url),
+            headers: await ApiAuth.headers(),
+          )
+          .timeout(const Duration(seconds: 25));
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -361,16 +391,8 @@ class AlertsSummaryApiService {
         throw Exception('Failed to load alerts summary');
       }
     } catch (e) {
-      // Return default data on error
-      return AlertsSummaryData(
-        overallStats: {},
-        alertsBySeverity: [],
-        alertsByDevice: [],
-        alertsByType: [],
-        dailyTrend: [],
-        hourlyDistribution: [],
-        recentActiveAlerts: [],
-      );
+      throw Exception(
+          'Unable to load alert data. Check your connection and retry.');
     }
   }
 }
@@ -483,31 +505,43 @@ class ReportApiService {
     required bool includeRawData,
     required Map<String, dynamic> reportData,
     required String generatedBy,
-    required int pageCount,
-    required String fileSize,
   }) async {
     try {
       final url = '${baseUrl}api/reports/generate/';
+      final document = buildModernReportPdf({
+        'report_type': reportType,
+        'report_name': reportName,
+        'business_id': businessId,
+        'start_date': startDate,
+        'end_date': endDate,
+        'generated_by': generatedBy,
+        'include_charts': includeCharts,
+        'include_raw_data': includeRawData,
+        'report_data': reportData
+      });
+      final bytes = await document.save();
 
-      final response = await http.post(
-        Uri.parse(url),
-        headers: await ApiAuth.headers(),
-        body: json.encode({
-          'report_type': reportType,
-          'report_name': reportName,
-          'business_id': businessId,
-          'device_ids': deviceIds,
-          'start_date': startDate,
-          'end_date': endDate,
-          'period': period,
-          'include_charts': includeCharts,
-          'include_raw_data': includeRawData,
-          'report_data': reportData,
-          'generated_by': generatedBy,
-          'page_count': pageCount,
-          'file_size': fileSize,
-        }),
-      );
+      final response = await http
+          .post(
+            Uri.parse(url),
+            headers: await ApiAuth.headers(),
+            body: json.encode({
+              'report_type': reportType,
+              'report_name': reportName,
+              'business_id': businessId,
+              'device_ids': deviceIds,
+              'start_date': startDate,
+              'end_date': endDate,
+              'period': period,
+              'include_charts': includeCharts,
+              'include_raw_data': includeRawData,
+              'report_data': reportData,
+              'generated_by': generatedBy,
+              'page_count': document.document.pdfPageList.pages.length,
+              'file_size': '${(bytes.length / 1024).toStringAsFixed(1)} KB',
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
 
       if (response.statusCode == 201) {
         return json.decode(response.body);
@@ -530,10 +564,12 @@ class ReportApiService {
         url += '&report_type=$reportType';
       }
 
-      final response = await http.get(
-        Uri.parse(url),
-        headers: await ApiAuth.headers(),
-      );
+      final response = await http
+          .get(
+            Uri.parse(url),
+            headers: await ApiAuth.headers(),
+          )
+          .timeout(const Duration(seconds: 25));
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -552,10 +588,12 @@ class ReportApiService {
     try {
       final url = '${baseUrl}api/reports/$reportId/';
 
-      final response = await http.get(
-        Uri.parse(url),
-        headers: await ApiAuth.headers(),
-      );
+      final response = await http
+          .get(
+            Uri.parse(url),
+            headers: await ApiAuth.headers(),
+          )
+          .timeout(const Duration(seconds: 25));
 
       if (response.statusCode == 200) {
         return json.decode(response.body);
@@ -571,10 +609,12 @@ class ReportApiService {
     try {
       final url = '${baseUrl}api/reports/$reportId/delete/';
 
-      final response = await http.delete(
-        Uri.parse(url),
-        headers: await ApiAuth.headers(),
-      );
+      final response = await http
+          .delete(
+            Uri.parse(url),
+            headers: await ApiAuth.headers(),
+          )
+          .timeout(const Duration(seconds: 25));
 
       if (response.statusCode == 200) {
       } else {
@@ -593,19 +633,124 @@ class ReportType {
   final IconData icon;
   final Color color;
 
+  /// 'operations' (company-wide) or 'equipment' (readings by equipment type).
+  final String group;
+
   ReportType({
     required this.id,
     required this.name,
     required this.description,
     required this.icon,
     required this.color,
+    this.group = 'equipment',
   });
+}
+
+/// Equipment report kinds built from equipment readings, shared with the
+/// website: kind -> (device type, report title, equipment noun).
+const equipmentReportKinds = {
+  'refrigeration': ('device1', 'Refrigeration report', 'refrigeration units'),
+  'temperature_zones': (
+    'device2',
+    'Temperature zones report',
+    'zone temperature monitors'
+  ),
+  'ice_production': ('device3', 'Ice production report', 'ice machines'),
+  'compressor': ('device4', 'Compressors report', 'compressor monitors'),
+  'pressure': ('device6', 'Pressure report', 'pressure monitors'),
+};
+
+/// Saved equipment kinds are drawn with the equipment performance PDF.
+String pdfTypeFor(String? type) =>
+    equipmentReportKinds.containsKey(type) && type != 'ice_production'
+        ? 'device_performance'
+        : (type ?? 'report');
+
+/// Report type groups, in display order (shared with the website).
+const reportGroupTitles = {
+  'operations': 'Operations',
+  'equipment': 'Equipment',
+};
+
+/// A saved report's type, normalised across older names and the website's
+/// names, with its display title and group.
+({String id, String title, String group}) savedReportType(String? type) {
+  const aliases = {
+    'maintenance': 'maintenance_report',
+    'maintenance_history': 'maintenance_report',
+    'temperature_analytics': 'temperature_analysis',
+    'compliance_report': 'compliance',
+  };
+  const known = {
+    'comprehensive_analytics': ('Operations overview', 'operations'),
+    'alerts_summary': ('Alert analysis', 'operations'),
+    'maintenance_report': ('Maintenance review', 'operations'),
+    'compliance': ('Operational review', 'operations'),
+    'device_performance': ('Equipment performance', 'equipment'),
+    'refrigeration': ('Refrigeration', 'equipment'),
+    'temperature_zones': ('Temperature zones', 'equipment'),
+    'compressor': ('Compressors', 'equipment'),
+    'pressure': ('Pressure', 'equipment'),
+    'temperature_analysis': ('Temperature analysis', 'equipment'),
+    'energy_consumption': ('Power usage', 'equipment'),
+    'ice_production': ('Ice production', 'equipment'),
+    'gas_consumption': ('Gas cylinders', 'equipment'),
+  };
+  final id = aliases[type] ?? (type == null || type.isEmpty ? 'other' : type);
+  final entry = known[id];
+  if (entry != null) return (id: id, title: entry.$1, group: entry.$2);
+  final words = id.replaceAll('_', ' ');
+  return (
+    id: id,
+    title:
+        words.isEmpty ? 'Other' : words[0].toUpperCase() + words.substring(1),
+    group: 'other'
+  );
+}
+
+/// Saved reports grouped by type, in the order of the known types above.
+List<({String id, String title, List<dynamic> reports})> groupSavedReports(
+    List<dynamic> reports) {
+  const order = [
+    'comprehensive_analytics',
+    'alerts_summary',
+    'maintenance_report',
+    'compliance',
+    'device_performance',
+    'refrigeration',
+    'temperature_zones',
+    'ice_production',
+    'compressor',
+    'pressure',
+    'temperature_analysis',
+    'energy_consumption',
+    'gas_consumption',
+  ];
+  final groups = <String, ({String id, String title, List<dynamic> reports})>{};
+  for (final r in reports) {
+    final type =
+        savedReportType(r is Map ? r['report_type']?.toString() : null);
+    groups.putIfAbsent(
+        type.id, () => (id: type.id, title: type.title, reports: <dynamic>[]));
+    groups[type.id]!.reports.add(r);
+  }
+  int rank(String id) {
+    final i = order.indexOf(id);
+    return i < 0 ? order.length : i;
+  }
+
+  return groups.values.toList()
+    ..sort((a, b) {
+      final byRank = rank(a.id).compareTo(rank(b.id));
+      return byRank != 0 ? byRank : a.title.compareTo(b.title);
+    });
 }
 
 class Reports extends StatefulWidget {
   final int companyId;
 
-  const Reports({Key? key, this.companyId = 1}) : super(key: key);
+  // Zero is the unaffiliated state. Never fall back to another tenant's ID.
+  const Reports({Key? key, this.companyId = 0}) : super(key: key);
 
   @override
   State<Reports> createState() => _ReportsState();
@@ -680,9 +825,20 @@ class GeneratedReport {
 }
 
 class _ReportsState extends State<Reports> {
+  int _historyGeneration = 0;
   String selectedPeriod = 'Last 7 Days';
   String? selectedReportType;
   bool isGenerating = false;
+  bool _includeReportCharts = true;
+  bool _includeReportSourceData = false;
+  String _reportSearch = '';
+
+  /// Report-history groups showing every report instead of the latest few.
+  final Set<String> _expandedHistoryGroups = {};
+
+  /// Bumped whenever report history changes, so open dialogs refresh.
+  final _historyRevision = ValueNotifier<int>(0);
+  static const _historyPreview = 3;
   int currentPage = 0;
   int downloadsCurrentPage = 0;
   int generatedCurrentPage = 0;
@@ -695,6 +851,7 @@ class _ReportsState extends State<Reports> {
   String? lastGeneratedReportStartDate;
   String? lastGeneratedReportEndDate;
   String? lastGeneratedReportPeriod;
+  String lastGeneratedReportKind = 'device_performance';
 
   // Report history from backend
   List<dynamic> downloadedReports = [];
@@ -728,7 +885,6 @@ class _ReportsState extends State<Reports> {
     'Last 3 Months',
     'Last 6 Months',
     'Last Year',
-    'Custom Range',
   ];
 
   // Helper method for mobile responsiveness
@@ -746,18 +902,51 @@ class _ReportsState extends State<Reports> {
     _loadReportHistory();
   }
 
+  @override
+  void dispose() {
+    _historyRevision.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant Reports oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.companyId == widget.companyId) return;
+    _historyGeneration++;
+    downloadedReports = [];
+    isLoadingReports = false;
+    _reportHistoryFailed = false;
+    lastGeneratedReportData = null;
+    lastGeneratedReportDevice = null;
+    lastGeneratedReportMetric = null;
+    lastGeneratedReportStartDate = null;
+    lastGeneratedReportEndDate = null;
+    lastGeneratedReportPeriod = null;
+    lastGeneratedTempReportData = null;
+    lastGeneratedAlertsReportData = null;
+    lastGeneratedMaintenanceReportData = null;
+    selectedReportType = null;
+    isGenerating = false;
+    _loadReportHistory();
+  }
+
   Future<void> _loadReportHistory() async {
+    final generation = ++_historyGeneration;
+    final companyId = widget.companyId;
     setState(() {
       isLoadingReports = true;
       _reportHistoryFailed = false;
     });
+    _historyRevision.value++;
 
     try {
       final reports = await ReportApiService.getReportHistory(
-        businessId: widget.companyId,
+        businessId: companyId,
         limit: 100,
       ).timeout(const Duration(seconds: 20));
-      if (!mounted) return;
+      if (!mounted ||
+          generation != _historyGeneration ||
+          companyId != widget.companyId) return;
       setState(() {
         downloadedReports = reports;
         currentReportPage = 0;
@@ -765,12 +954,16 @@ class _ReportsState extends State<Reports> {
         generatedCurrentPage = 0;
         isLoadingReports = false;
       });
+      _historyRevision.value++;
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted ||
+          generation != _historyGeneration ||
+          companyId != widget.companyId) return;
       setState(() {
         isLoadingReports = false;
         _reportHistoryFailed = true;
       });
+      _historyRevision.value++;
     }
   }
 
@@ -977,6 +1170,31 @@ class _ReportsState extends State<Reports> {
 
   final List<ReportType> reportTypes = [
     ReportType(
+      id: 'alerts_summary',
+      name: 'Alerts Summary',
+      description: 'Overview of all alerts and notifications',
+      icon: FontAwesomeIcons.bellConcierge,
+      color: Tone.auto(Color(0xFFF5A623)),
+      group: 'operations',
+    ),
+    ReportType(
+      id: 'maintenance_history',
+      name: 'Maintenance History',
+      description: 'Maintenance activities and service records',
+      icon: FontAwesomeIcons.screwdriverWrench,
+      color: Tone.auto(Color(0xFF7B68EE)),
+      group: 'operations',
+    ),
+    ReportType(
+      id: 'compliance_report',
+      name: 'Operational review',
+      description:
+          'Alert evidence for internal review; not a compliance certificate',
+      icon: FontAwesomeIcons.shieldHalved,
+      color: Tone.auto(Color(0xFF9B59B6)),
+      group: 'operations',
+    ),
+    ReportType(
       id: 'device_performance',
       name: 'Device Performance',
       description: 'Comprehensive analysis of device metrics and performance',
@@ -991,38 +1209,77 @@ class _ReportsState extends State<Reports> {
       color: Tone.auto(Color(0xFFE94B3C)),
     ),
     ReportType(
-      id: 'alerts_summary',
-      name: 'Alerts Summary',
-      description: 'Overview of all alerts and notifications',
-      icon: FontAwesomeIcons.bellConcierge,
-      color: Tone.auto(Color(0xFFF5A623)),
-    ),
-    ReportType(
-      id: 'maintenance_history',
-      name: 'Maintenance History',
-      description: 'Maintenance activities and service records',
-      icon: FontAwesomeIcons.screwdriverWrench,
-      color: Tone.auto(Color(0xFF7B68EE)),
-    ),
-    ReportType(
       id: 'energy_consumption',
-      name: 'Energy Consumption',
-      description: 'Power usage analysis and efficiency metrics',
+      name: 'Power usage',
+      description: 'Recorded power trends and equipment measurements',
       icon: FontAwesomeIcons.bolt,
       color: Tone.auto(Color(0xFF50C878)),
     ),
     ReportType(
-      id: 'compliance_report',
-      name: 'Compliance Report',
-      description: 'Regulatory compliance and audit trail',
-      icon: FontAwesomeIcons.shieldHalved,
-      color: Tone.auto(Color(0xFF9B59B6)),
+      id: 'refrigeration',
+      name: 'Refrigeration',
+      description:
+          'Air, coil and drain temperatures, compressor current, pressure and doors',
+      icon: FontAwesomeIcons.temperatureLow,
+      color: Tone.auto(Color(0xFF2A78D6)),
     ),
+    ReportType(
+      id: 'temperature_zones',
+      name: 'Temperature zones',
+      description: 'Temperature trends for each monitored zone',
+      icon: FontAwesomeIcons.tableCellsLarge,
+      color: Tone.auto(Color(0xFF0E7490)),
+    ),
+    ReportType(
+      id: 'compressor',
+      name: 'Compressors',
+      description: 'Compressor current and running trends',
+      icon: FontAwesomeIcons.gears,
+      color: Tone.auto(Color(0xFF6D28D9)),
+    ),
+    ReportType(
+      id: 'pressure',
+      name: 'Pressure',
+      description: 'Pressure trends for each sensor',
+      icon: FontAwesomeIcons.gaugeHigh,
+      color: Tone.auto(Color(0xFFB45309)),
+    ),
+    ReportType(
+        id: 'ice_production',
+        name: 'Ice production',
+        description:
+            'Harvest cycles, estimated output, water and temperature trends',
+        icon: FontAwesomeIcons.snowflake,
+        color: const Color(0xff138575)),
+    ReportType(
+        id: 'gas_consumption',
+        name: 'Gas cylinders',
+        description: 'Gas used per day, cost, refills and gas remaining',
+        icon: FontAwesomeIcons.fireFlameSimple,
+        color: const Color(0xFFE8833A)),
   ];
+
+  /// Report types under their group headings, in display order.
+  List<(String, List<ReportType>)> get groupedReportTypes => [
+        for (final g in reportGroupTitles.entries)
+          (g.value, reportTypes.where((t) => t.group == g.key).toList()),
+      ];
 
   void _generateReport(ReportType reportType) {
     // Show report configuration dialog based on type
     switch (reportType.id) {
+      case 'ice_production':
+      case 'refrigeration':
+      case 'temperature_zones':
+      case 'compressor':
+      case 'pressure':
+        _showDevicePerformanceDialog(
+            deviceType: equipmentReportKinds[reportType.id]!.$1,
+            reportKind: reportType.id);
+        break;
+      case 'gas_consumption':
+        _showGasReportDialog();
+        break;
       case 'device_performance':
         _showDevicePerformanceDialog();
         break;
@@ -1045,11 +1302,13 @@ class _ReportsState extends State<Reports> {
   }
 
   Future<void> _generateDevicePerformanceReport({
+    required int companyId,
     required String selectedDevice,
     required String selectedMetric,
     required bool includeCharts,
     required bool includeRawData,
     required List<DeviceModel3> deviceList,
+    String reportKind = 'device_performance',
   }) async {
     // Calculate date range based on selected period
     final endDate = DateTime.now();
@@ -1065,6 +1324,7 @@ class _ReportsState extends State<Reports> {
       for (var device in deviceList) {
         try {
           final data = await DevicePerformanceApiService.getDevicePerformance(
+            companyId: companyId,
             deviceId: device.deviceId,
             deviceName: device.name,
             startDate: startDateStr,
@@ -1094,6 +1354,7 @@ class _ReportsState extends State<Reports> {
       );
       try {
         final data = await DevicePerformanceApiService.getDevicePerformance(
+          companyId: companyId,
           deviceId: device.deviceId,
           deviceName: device.name,
           startDate: startDateStr,
@@ -1103,20 +1364,29 @@ class _ReportsState extends State<Reports> {
       } catch (e) {}
     }
 
+    if (reportData.isEmpty || reportData.every((d) => d.dataError != null))
+      throw Exception(
+          'No device data could be loaded. Check your connection and retry.');
+    if (!mounted || companyId != widget.companyId) {
+      throw StateError('The selected company changed. Please reopen Reports.');
+    }
     // Store the generated report data
     setState(() {
+      _includeReportCharts = includeCharts;
+      _includeReportSourceData = includeRawData;
       lastGeneratedReportData = reportData;
       lastGeneratedReportDevice = selectedDevice;
       lastGeneratedReportMetric = selectedMetric;
       lastGeneratedReportStartDate = startDateStr;
       lastGeneratedReportEndDate = endDateStr;
       lastGeneratedReportPeriod = selectedPeriod;
+      lastGeneratedReportKind = reportKind;
     });
 
     // Save report to backend
     try {
       final reportName =
-          'Device Performance Report - ${DateTime.now().toString().substring(0, 16)}';
+          '${equipmentReportKinds[reportKind]?.$2 ?? 'Device Performance Report'} - ${DateTime.now().toString().substring(0, 16)}';
       final deviceIdsList = selectedDevice == 'all'
           ? deviceList.map((d) => d.deviceId).toList()
           : [selectedDevice];
@@ -1127,7 +1397,10 @@ class _ReportsState extends State<Reports> {
             .map((d) => {
                   'device_id': d.deviceId,
                   'device_name': d.deviceName,
-                  'avg_temperature': d.avgTemperature,
+                  'analytics': d.analytics,
+                  if (d.dataError != null) 'data_error': d.dataError,
+                  'avg_temperature':
+                      d.analytics.isEmpty ? null : d.avgTemperature,
                   'min_temperature': d.minTemperature,
                   'max_temperature': d.maxTemperature,
                   'avg_pressure': d.avgPressure,
@@ -1141,13 +1414,14 @@ class _ReportsState extends State<Reports> {
           'total_devices': reportData.length,
           'period': selectedPeriod,
           'metric': selectedMetric,
+          'report_kind': reportKind,
         }
       };
 
       await ReportApiService.saveReport(
-        reportType: 'device_performance',
+        reportType: reportKind,
         reportName: reportName,
-        businessId: widget.companyId,
+        businessId: companyId,
         deviceIds: deviceIdsList,
         startDate: startDateStr,
         endDate: endDateStr,
@@ -1158,8 +1432,6 @@ class _ReportsState extends State<Reports> {
         generatedBy: Constants.myDisplayname.isNotEmpty
             ? Constants.myDisplayname
             : 'User',
-        pageCount: 10,
-        fileSize: '${(reportData.length * 0.5).toStringAsFixed(1)} MB',
       );
     } catch (e) {
       // Continue anyway - report is still available locally
@@ -1220,6 +1492,8 @@ class _ReportsState extends State<Reports> {
     }
 
     setState(() {
+      _includeReportCharts = true;
+      _includeReportSourceData = false;
       lastGeneratedTempReportData = reportData;
       lastGeneratedTempReportDevice = selectedDevice;
       lastGeneratedTempReportStartDate = startDateStr;
@@ -1246,6 +1520,9 @@ class _ReportsState extends State<Reports> {
                   'std_deviation': d.stdDeviation,
                   'total_readings': d.totalReadings,
                   'violations': d.violations,
+                  'daily_trends': d.dailyTrends,
+                  'sensor_statistics': d.sensorStats,
+                  'time_in_ranges': d.timeInRanges,
                 })
             .toList(),
         'summary': {
@@ -1268,8 +1545,6 @@ class _ReportsState extends State<Reports> {
         generatedBy: Constants.myDisplayname.isNotEmpty
             ? Constants.myDisplayname
             : 'User',
-        pageCount: 8,
-        fileSize: '${(reportData.length * 0.4).toStringAsFixed(1)} MB',
       );
     } catch (e) {}
   }
@@ -1292,6 +1567,8 @@ class _ReportsState extends State<Reports> {
       );
 
       setState(() {
+        _includeReportCharts = true;
+        _includeReportSourceData = false;
         lastGeneratedAlertsReportData = data;
         lastGeneratedAlertsReportStartDate = startDateStr;
         lastGeneratedAlertsReportEndDate = endDateStr;
@@ -1327,12 +1604,11 @@ class _ReportsState extends State<Reports> {
           generatedBy: Constants.myDisplayname.isNotEmpty
               ? Constants.myDisplayname
               : 'User',
-          pageCount: 5,
-          fileSize:
-              '${(data.alertsByDevice.length * 0.3 + 0.5).toStringAsFixed(1)} MB',
         );
       } catch (e) {}
-    } catch (e) {}
+    } catch (e) {
+      rethrow;
+    }
   }
 
   // Generate Maintenance Report
@@ -1353,6 +1629,8 @@ class _ReportsState extends State<Reports> {
       );
 
       setState(() {
+        _includeReportCharts = true;
+        _includeReportSourceData = false;
         lastGeneratedMaintenanceReportData = data;
         lastGeneratedMaintenanceReportStartDate = startDateStr;
         lastGeneratedMaintenanceReportEndDate = endDateStr;
@@ -1388,40 +1666,11 @@ class _ReportsState extends State<Reports> {
           generatedBy: Constants.myDisplayname.isNotEmpty
               ? Constants.myDisplayname
               : 'User',
-          pageCount: 8,
-          fileSize:
-              '${(data.maintenanceByDevice.length * 0.5 + 1.0).toStringAsFixed(1)} MB',
         );
       } catch (e) {}
     } catch (e) {
       rethrow;
     }
-  }
-
-  pw.Widget _buildPdfTableHeader(String text) {
-    return pw.Container(
-      padding: pw.EdgeInsets.all(6),
-      child: pw.Text(
-        text,
-        style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold),
-        textAlign: pw.TextAlign.center,
-      ),
-    );
-  }
-
-  pw.Widget _buildPdfTableCell(String text,
-      [PdfColor? bgColor, double fontSize = 10]) {
-    return pw.Container(
-      padding: pw.EdgeInsets.all(6),
-      color: bgColor,
-      child: pw.Text(
-        text,
-        style: pw.TextStyle(
-            fontSize: fontSize,
-            color: bgColor != null ? PdfColors.white : PdfColors.black),
-        textAlign: pw.TextAlign.center,
-      ),
-    );
   }
 
   PdfColor getPdfStatusColor(String status) {
@@ -1475,21 +1724,61 @@ class _ReportsState extends State<Reports> {
     }
   }
 
-  void _showDevicePerformanceDialog() async {
+  void _showDevicePerformanceDialog(
+      {String initialMetric = 'all',
+      String? deviceType,
+      String? reportKind}) async {
+    final companyId = widget.companyId;
+    final isIceReport = deviceType == 'device3';
+    final kind =
+        reportKind ?? (isIceReport ? 'ice_production' : 'device_performance');
+    final kindInfo = equipmentReportKinds[kind];
+    final title = kindInfo?.$2 ?? 'Device Performance Report';
     String selectedDevice = 'all';
-    String selectedMetric = 'all';
+    String selectedMetric = initialMetric;
     bool includeCharts = true;
     bool includeRawData = false;
-    bool isLoadingDevices = true;
     List<DeviceModel3> deviceList = [];
     String? errorMessage;
 
     // Fetch devices
     try {
-      deviceList =
-          await DevicePerformanceApiService.getDevices(widget.companyId);
+      deviceList = await DevicePerformanceApiService.getDevices(companyId);
+      if (deviceType != null)
+        deviceList = deviceList
+            .where((d) => d.deviceType.trim().toLowerCase() == deviceType)
+            .toList();
     } catch (e) {
       errorMessage = 'Failed to load devices: $e';
+    }
+
+    if (!mounted || companyId != widget.companyId) return;
+    if (kindInfo != null && deviceList.isEmpty && errorMessage == null) {
+      showMobileDialog(
+        context: context,
+        builder: (dialogContext) => MobileDialog(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              AppEmptyState(
+                title: isIceReport
+                    ? 'No ice machines linked'
+                    : 'No ${kindInfo.$3} linked',
+                message: isIceReport
+                    ? 'Link an ice machine from Equipment to start recording harvest cycles. Your ice production reports will appear here once it reports.'
+                    : 'Add equipment of this type from Equipment to start collecting readings. Reports will appear here once it reports.',
+                kind: AppEmptyStateKind.devices,
+                icon: isIceReport ? FontAwesomeIcons.snowflake : null,
+                compact: true,
+              ),
+              TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text('Close')),
+            ]),
+          ),
+        ),
+      );
+      return;
     }
 
     showMobileDialog(
@@ -1518,7 +1807,8 @@ class _ReportsState extends State<Reports> {
                       Container(
                         padding: EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: Tone.bg(Color(0xFF4A90E2)).withValues(alpha: 0.1),
+                          color:
+                              Tone.bg(Color(0xFF4A90E2)).withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Icon(
@@ -1533,7 +1823,7 @@ class _ReportsState extends State<Reports> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Device Performance Report',
+                              title,
                               style: GoogleFonts.inter(
                                 fontSize: 18,
                                 fontWeight: FontWeight.w600,
@@ -1541,7 +1831,9 @@ class _ReportsState extends State<Reports> {
                               ),
                             ),
                             Text(
-                              'Configure report parameters',
+                              isIceReport
+                                  ? 'Harvests, estimated output and machine readings'
+                                  : 'Configure report parameters',
                               style: GoogleFonts.inter(
                                 fontSize: 12,
                                 color: Tone.fg(Colors.black54),
@@ -1588,7 +1880,8 @@ class _ReportsState extends State<Reports> {
                       padding:
                           EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                       decoration: BoxDecoration(
-                        border: Border.all(color: Tone.bg(Colors.grey.shade300)),
+                        border:
+                            Border.all(color: Tone.bg(Colors.grey.shade300)),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: DropdownButtonHideUnderline(
@@ -1605,7 +1898,9 @@ class _ReportsState extends State<Reports> {
                           items: [
                             DropdownMenuItem(
                               value: 'all',
-                              child: Text('All Devices'),
+                              child: Text(kindInfo != null
+                                  ? 'All ${kindInfo.$3}'
+                                  : 'All Devices'),
                             ),
                             ...deviceList.map((device) => DropdownMenuItem(
                                   value: device.deviceId,
@@ -1651,6 +1946,15 @@ class _ReportsState extends State<Reports> {
                           color: Tone.fg(Colors.black87),
                         ),
                         items: [
+                          if (deviceType == 'device3') ...[
+                            DropdownMenuItem(
+                                value: 'harvest',
+                                child: Text('Harvest cycles')),
+                            DropdownMenuItem(
+                                value: 'water', child: Text('Water level')),
+                            DropdownMenuItem(
+                                value: 'amps', child: Text('Current draw')),
+                          ],
                           DropdownMenuItem(
                             value: 'all',
                             child: Text('All Metrics'),
@@ -1659,18 +1963,21 @@ class _ReportsState extends State<Reports> {
                             value: 'temperature',
                             child: Text('Temperature Only'),
                           ),
-                          DropdownMenuItem(
-                            value: 'pressure',
-                            child: Text('Pressure Only'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'power',
-                            child: Text('Power Consumption'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'uptime',
-                            child: Text('Uptime Statistics'),
-                          ),
+                          if (!isIceReport)
+                            DropdownMenuItem(
+                              value: 'pressure',
+                              child: Text('Pressure Only'),
+                            ),
+                          if (!isIceReport)
+                            DropdownMenuItem(
+                              value: 'power',
+                              child: Text('Power Consumption'),
+                            ),
+                          if (!isIceReport)
+                            DropdownMenuItem(
+                              value: 'uptime',
+                              child: Text('Uptime Statistics'),
+                            ),
                         ],
                         onChanged: (value) {
                           setDialogState(() {
@@ -1730,7 +2037,8 @@ class _ReportsState extends State<Reports> {
                       Expanded(
                         child: TextButton(
                           style: TextButton.styleFrom(
-                            backgroundColor: Tone.bg(Colors.grey).withValues(alpha: 0.1),
+                            backgroundColor:
+                                Tone.bg(Colors.grey).withValues(alpha: 0.1),
                             padding: EdgeInsets.symmetric(vertical: 12),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(
@@ -1759,32 +2067,46 @@ class _ReportsState extends State<Reports> {
                                   isPhoneLayout(context) ? 32 : 8),
                             ),
                           ),
-                          onPressed: () async {
-                            Navigator.pop(context);
-                            setState(() {
-                              isGenerating = true;
-                              selectedReportType = 'device_performance';
-                            });
+                          onPressed: deviceList.isEmpty
+                              ? null
+                              : () async {
+                                  if (companyId != widget.companyId) {
+                                    Navigator.pop(context);
+                                    return;
+                                  }
+                                  Navigator.pop(context);
+                                  setState(() {
+                                    isGenerating = true;
+                                    selectedReportType = kind;
+                                  });
 
-                            try {
-                              // Fetch real device data
-                              await _generateDevicePerformanceReport(
-                                selectedDevice: selectedDevice,
-                                selectedMetric: selectedMetric,
-                                includeCharts: includeCharts,
-                                includeRawData: includeRawData,
-                                deviceList: deviceList,
-                              );
-                            } catch (e) {
-                            } finally {
-                              if (mounted) {
-                                setState(() {
-                                  isGenerating = false;
-                                });
-                                _showSuccessDialog('Device Performance Report');
-                              }
-                            }
-                          },
+                                  try {
+                                    // Fetch real device data
+                                    await _generateDevicePerformanceReport(
+                                      companyId: companyId,
+                                      selectedDevice: selectedDevice,
+                                      selectedMetric: selectedMetric,
+                                      includeCharts: includeCharts,
+                                      includeRawData: includeRawData,
+                                      deviceList: deviceList,
+                                      reportKind: kind,
+                                    );
+                                    if (mounted)
+                                      _showPDFPreviewDialog(
+                                          title, pdfTypeFor(kind));
+                                  } catch (e) {
+                                    if (mounted)
+                                      ScaffoldMessenger.of(this.context)
+                                          .showSnackBar(
+                                              SnackBar(content: Text('$e')));
+                                  } finally {
+                                    if (mounted) {
+                                      setState(() {
+                                        isGenerating = false;
+                                      });
+                                    }
+                                  }
+                                },
                           child: Text(
                             'Generate Report',
                             style: GoogleFonts.inter(
@@ -1851,7 +2173,8 @@ class _ReportsState extends State<Reports> {
                         Container(
                           padding: EdgeInsets.all(12),
                           decoration: BoxDecoration(
-                            color: Tone.bg(Color(0xFFE94B3C)).withValues(alpha: 0.1),
+                            color: Tone.bg(Color(0xFFE94B3C))
+                                .withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Icon(
@@ -1905,7 +2228,8 @@ class _ReportsState extends State<Reports> {
                       padding:
                           EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                       decoration: BoxDecoration(
-                        border: Border.all(color: Tone.bg(Colors.grey.shade300)),
+                        border:
+                            Border.all(color: Tone.bg(Colors.grey.shade300)),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: isLoadingDevices
@@ -1972,7 +2296,8 @@ class _ReportsState extends State<Reports> {
                               padding: EdgeInsets.symmetric(
                                   horizontal: 12, vertical: 12),
                               decoration: BoxDecoration(
-                                border: Border.all(color: Tone.bg(Colors.grey.shade300)),
+                                border: Border.all(
+                                    color: Tone.bg(Colors.grey.shade300)),
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: Row(
@@ -2016,7 +2341,8 @@ class _ReportsState extends State<Reports> {
                               padding: EdgeInsets.symmetric(
                                   horizontal: 12, vertical: 12),
                               decoration: BoxDecoration(
-                                border: Border.all(color: Tone.bg(Colors.grey.shade300)),
+                                border: Border.all(
+                                    color: Tone.bg(Colors.grey.shade300)),
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: Row(
@@ -2054,7 +2380,8 @@ class _ReportsState extends State<Reports> {
                       padding:
                           EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                       decoration: BoxDecoration(
-                        border: Border.all(color: Tone.bg(Colors.grey.shade300)),
+                        border:
+                            Border.all(color: Tone.bg(Colors.grey.shade300)),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: DropdownButtonHideUnderline(
@@ -2249,12 +2576,366 @@ class _ReportsState extends State<Reports> {
 
     // Store the generated report data
     setState(() {
+      _includeReportCharts = true;
+      _includeReportSourceData = false;
       lastGeneratedTempReportData = reportData;
       lastGeneratedTempReportDevice = selectedDevice;
       lastGeneratedTempReportStartDate = startDate;
       lastGeneratedTempReportEndDate = endDate;
       lastGeneratedTempReportPeriod = 'Custom Range';
     });
+    final snapshot = _currentReportSnapshot('temperature_analysis');
+    try {
+      await ReportApiService.saveReport(
+          reportType: 'temperature_analysis',
+          reportName: 'Temperature analysis - $startDate to $endDate',
+          businessId: widget.companyId,
+          deviceIds: reportData.map((d) => d.deviceId).toList(),
+          startDate: startDate,
+          endDate: endDate,
+          period: 'Custom Range',
+          includeCharts: true,
+          includeRawData: false,
+          reportData: reportMap(snapshot['report_data']),
+          generatedBy: Constants.myDisplayname);
+      await _loadReportHistory();
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content:
+                Text('PDF is available, but history could not be saved.')));
+    }
+  }
+
+  // ==========================================================================
+  // GAS CYLINDER REPORTS
+  // ==========================================================================
+
+  int _periodDays(String period) => switch (period) {
+        'Last 30 Days' => 30,
+        'Last 3 Months' => 90,
+        'Last 6 Months' => 180,
+        'Last Year' => 365,
+        _ => 7,
+      };
+
+  Future<void> _showGasReportDialog() async {
+    final companyId = widget.companyId;
+    List<DeviceModel3> cylinders = [];
+    String? loadError;
+    try {
+      cylinders = (await DevicePerformanceApiService.getDevices(companyId))
+          .where((d) => isGasCylinderType(d.deviceType))
+          .toList();
+    } catch (e) {
+      loadError = 'Gas cylinders could not be loaded: $e';
+    }
+    if (!mounted || companyId != widget.companyId) return;
+    if (loadError == null && cylinders.isEmpty) {
+      showMobileDialog(
+        context: context,
+        builder: (dialogContext) => MobileDialog(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const AppEmptyState(
+                title: 'No gas cylinders linked',
+                message:
+                    'Add a gas scale from Equipment to start recording gas use. Gas reports will appear here once it reports.',
+              ),
+              const SizedBox(height: 12),
+              TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text('Close')),
+            ]),
+          ),
+        ),
+      );
+      return;
+    }
+    String selected = 'all';
+    String period = selectedPeriod;
+    bool working = false;
+    String? error = loadError;
+    showMobileDialog(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          Widget field(String label, Widget child) => Padding(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(label,
+                          style: GoogleFonts.inter(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: Tone.fg(Colors.black87))),
+                      const SizedBox(height: 8),
+                      _ReportFormSurface(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 4),
+                        decoration: BoxDecoration(
+                          border:
+                              Border.all(color: Tone.bg(Colors.grey.shade300)),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: DropdownButtonHideUnderline(child: child),
+                      ),
+                    ]),
+              );
+          return MobileDialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            backgroundColor: Tone.bg(Colors.white),
+            child: Container(
+              padding: const EdgeInsets.all(24),
+              constraints: const BoxConstraints(maxWidth: 600),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(children: [
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE8833A).withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Icon(FontAwesomeIcons.fireFlameSimple,
+                          color: Color(0xFFE8833A), size: 22),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Gas cylinders report',
+                                style: GoogleFonts.inter(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w600,
+                                    color: Tone.fg(Colors.black87))),
+                            Text(
+                                'Gas used per day, cost, refills and gas remaining',
+                                style: GoogleFonts.inter(
+                                    fontSize: 12,
+                                    color: Tone.fg(Colors.black54))),
+                          ]),
+                    ),
+                    IconButton(
+                      icon: const Icon(CupertinoIcons.xmark, size: 20),
+                      onPressed:
+                          working ? null : () => Navigator.pop(dialogContext),
+                    ),
+                  ]),
+                  const SizedBox(height: 24),
+                  field(
+                    'Cylinder',
+                    DropdownButton<String>(
+                      key: const ValueKey('gas-report-cylinder'),
+                      isDense: isPhoneLayout(dialogContext),
+                      isExpanded: true,
+                      value: selected,
+                      items: [
+                        DropdownMenuItem(
+                            value: 'all',
+                            child: Text(
+                                'All gas cylinders (${cylinders.length})')),
+                        for (final c in cylinders)
+                          DropdownMenuItem(
+                              value: c.deviceId,
+                              child: Text('${c.name} · ${c.deviceId}',
+                                  overflow: TextOverflow.ellipsis)),
+                      ],
+                      onChanged: working
+                          ? null
+                          : (v) => setDialogState(() => selected = v ?? 'all'),
+                    ),
+                  ),
+                  field(
+                    'Period',
+                    DropdownButton<String>(
+                      key: const ValueKey('gas-report-period'),
+                      isDense: isPhoneLayout(dialogContext),
+                      isExpanded: true,
+                      value: period,
+                      items: [
+                        for (final p in periods)
+                          DropdownMenuItem(value: p, child: Text(p)),
+                      ],
+                      onChanged: working
+                          ? null
+                          : (v) => setDialogState(() => period = v ?? period),
+                    ),
+                  ),
+                  if (error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Text(error!,
+                          style: GoogleFonts.inter(
+                              fontSize: 12, color: Tone.fg(Colors.red))),
+                    ),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      key: const ValueKey('gas-report-generate'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Constants.ctaColorLight,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(32)),
+                      ),
+                      icon: working
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: Colors.white))
+                          : const Icon(Icons.picture_as_pdf_outlined),
+                      label:
+                          Text(working ? 'Preparing report…' : 'Generate PDF'),
+                      onPressed: working || cylinders.isEmpty
+                          ? null
+                          : () async {
+                              setDialogState(() {
+                                working = true;
+                                error = null;
+                              });
+                              try {
+                                await _generateGasReport(
+                                    selected == 'all'
+                                        ? cylinders
+                                        : cylinders
+                                            .where(
+                                                (c) => c.deviceId == selected)
+                                            .toList(),
+                                    period);
+                                if (dialogContext.mounted) {
+                                  Navigator.pop(dialogContext);
+                                }
+                              } catch (e) {
+                                setDialogState(() {
+                                  working = false;
+                                  error = e
+                                      .toString()
+                                      .replaceFirst('Exception: ', '');
+                                });
+                              }
+                            },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  /// Loads each cylinder's readings, builds one PDF and saves the report
+  /// (with the shared gas data) to history.
+  Future<void> _generateGasReport(
+      List<DeviceModel3> cylinders, String period) async {
+    final companyId = widget.companyId;
+    final days = _periodDays(period);
+    final end = DateTime.now();
+    final payloads = <Map<String, dynamic>>[];
+    final failed = <String>[];
+    for (final c in cylinders) {
+      try {
+        final r = await GasApi.load(
+            deviceId: c.id, demoKey: c.deviceId, days: days + 2);
+        payloads.add(gasReportPayload(
+            deviceId: c.deviceId,
+            deviceName: c.name,
+            spec: r.data.spec,
+            pricePerKg: r.data.pricePerKg,
+            readings: r.data.readings,
+            rangeDays: days,
+            now: end));
+      } catch (_) {
+        failed.add(c.name);
+      }
+    }
+    if (payloads.isEmpty) {
+      throw Exception(
+          'Gas readings could not be loaded. Check your connection and retry.');
+    }
+    if (!mounted || companyId != widget.companyId) return;
+    final inputs = [
+      for (final p in payloads)
+        gasInputFromPayload(p, rangeDays: days, end: end)
+    ];
+    final bytes = await buildGasCylindersPdf(inputs, now: end);
+    final stamp = DateFormat('yyyyMMdd').format(end);
+    await deliverGasPdf(bytes, 'gas-cylinders-report-$stamp.pdf');
+    final startDay = DateTime(end.year, end.month, end.day)
+        .subtract(Duration(days: days - 1));
+    final fmt = DateFormat('yyyy-MM-dd');
+    try {
+      await ReportApiService.saveReport(
+        reportType: 'gas_consumption',
+        reportName:
+            'Gas cylinders report - ${DateFormat('yyyy-MM-dd HH:mm').format(end)}',
+        businessId: companyId,
+        deviceIds: [for (final p in payloads) p['device_id'].toString()],
+        startDate: fmt.format(startDay),
+        endDate: fmt.format(end),
+        period: period,
+        includeCharts: true,
+        includeRawData: false,
+        reportData: {
+          'summary': {'report_kind': 'gas_consumption', 'period': period},
+          'gas_report': {
+            'version': 1,
+            'start': fmt.format(startDay),
+            'end': fmt.format(end),
+            'cylinders': payloads,
+          },
+        },
+        generatedBy: Constants.myDisplayname.isNotEmpty
+            ? Constants.myDisplayname
+            : 'User',
+      );
+      if (mounted && companyId == widget.companyId) _loadReportHistory();
+    } catch (_) {
+      // The PDF was delivered; history is best effort.
+    }
+    if (failed.isNotEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(
+            'Not included (readings could not be loaded): ${failed.join(', ')}'),
+      ));
+    }
+  }
+
+  /// Re-opens a saved gas report (made here or on the website) from the gas
+  /// data stored with it, for its original period.
+  Future<void> _openSavedGasReport(Map<String, dynamic> reportData) async {
+    final data = reportData['report_data'];
+    final gas = data is Map ? data['gas_report'] : null;
+    final cylinders = gas is Map ? gas['cylinders'] : null;
+    if (gas is! Map || cylinders is! List || cylinders.isEmpty) {
+      throw Exception('This gas report has no saved readings to rebuild it.');
+    }
+    final start = DateTime.tryParse(gas['start']?.toString() ?? '');
+    final endDay = DateTime.tryParse(gas['end']?.toString() ?? '');
+    if (start == null || endDay == null) {
+      throw Exception('This gas report has no saved period.');
+    }
+    final end = DateTime(endDay.year, endDay.month, endDay.day, 23, 59, 59);
+    final days = endDay.difference(start).inDays + 1;
+    final inputs = [
+      for (final c in cylinders)
+        if (c is Map)
+          gasInputFromPayload(Map<String, dynamic>.from(c),
+              rangeDays: days, end: end)
+    ];
+    final bytes = await buildGasCylindersPdf(inputs, now: end);
+    await deliverGasPdf(bytes,
+        'gas-cylinders-report-${DateFormat('yyyyMMdd').format(endDay)}.pdf');
   }
 
   void _showAlertsSummaryDialog() {
@@ -2267,21 +2948,11 @@ class _ReportsState extends State<Reports> {
       [
         {
           'label': 'Alert Severity',
-          'options': [
-            'All Severities',
-            'Critical Only',
-            'High Priority',
-            'Medium & Low'
-          ]
+          'options': ['All Severities']
         },
         {
           'label': 'Alert Type',
-          'options': [
-            'All Types',
-            'Temperature Alerts',
-            'System Alerts',
-            'Door Alerts'
-          ]
+          'options': ['All Types']
         },
       ],
     );
@@ -2301,61 +2972,16 @@ class _ReportsState extends State<Reports> {
         },
         {
           'label': 'Status',
-          'options': ['All Status', 'Completed', 'Pending', 'Scheduled']
+          'options': ['All Status']
         },
       ],
     );
   }
 
-  void _showEnergyConsumptionDialog() {
-    _showGenericReportDialog(
-      'Energy Consumption Report',
-      'Configure energy analysis',
-      FontAwesomeIcons.bolt,
-      Tone.auto(Color(0xFF50C878)),
-      'energy_consumption',
-      [
-        {
-          'label': 'Measurement',
-          'options': [
-            'All Measurements',
-            'Power Usage',
-            'Energy Cost',
-            'Efficiency Rating'
-          ]
-        },
-        {
-          'label': 'Comparison',
-          'options': [
-            'No Comparison',
-            'Month over Month',
-            'Year over Year',
-            'Device vs Device'
-          ]
-        },
-      ],
-    );
-  }
+  void _showEnergyConsumptionDialog() =>
+      _showDevicePerformanceDialog(initialMetric: 'power');
 
-  void _showComplianceReportDialog() {
-    _showGenericReportDialog(
-      'Compliance Report',
-      'Configure compliance audit',
-      FontAwesomeIcons.shieldHalved,
-      Tone.auto(Color(0xFF9B59B6)),
-      'compliance_report',
-      [
-        {
-          'label': 'Compliance Standard',
-          'options': ['All Standards', 'FDA', 'ISO 9001', 'HACCP', 'Custom']
-        },
-        {
-          'label': 'Report Level',
-          'options': ['Summary', 'Detailed', 'Audit Trail', 'Executive Summary']
-        },
-      ],
-    );
-  }
+  void _showComplianceReportDialog() => _showAlertsSummaryDialog();
 
   void _showGenericReportDialog(
     String title,
@@ -2450,7 +3076,8 @@ class _ReportsState extends State<Reports> {
                           padding:
                               EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                           decoration: BoxDecoration(
-                            border: Border.all(color: Tone.bg(Colors.grey.shade300)),
+                            border: Border.all(
+                                color: Tone.bg(Colors.grey.shade300)),
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: DropdownButtonHideUnderline(
@@ -2491,7 +3118,8 @@ class _ReportsState extends State<Reports> {
                       Expanded(
                         child: TextButton(
                           style: TextButton.styleFrom(
-                            backgroundColor: Tone.bg(Colors.grey).withValues(alpha: 0.1),
+                            backgroundColor:
+                                Tone.bg(Colors.grey).withValues(alpha: 0.1),
                             padding: EdgeInsets.symmetric(vertical: 12),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(
@@ -2529,13 +3157,20 @@ class _ReportsState extends State<Reports> {
 
                             // Generate the appropriate report based on reportId
                             if (reportId == 'alerts_summary') {
-                              await _generateAlertsSummaryReport(
-                                  selectedPeriod: selectedPeriod);
-                              if (mounted) {
-                                setState(() {
-                                  isGenerating = false;
-                                });
-                                _showPDFPreviewDialog(title, reportId);
+                              try {
+                                await _generateAlertsSummaryReport(
+                                    selectedPeriod: selectedPeriod);
+                                if (mounted)
+                                  _showPDFPreviewDialog(title, reportId);
+                              } catch (_) {
+                                if (mounted)
+                                  ScaffoldMessenger.of(this.context)
+                                      .showSnackBar(const SnackBar(
+                                          content: Text(
+                                              'Could not load alert data. Please retry.')));
+                              } finally {
+                                if (mounted)
+                                  setState(() => isGenerating = false);
                               }
                             } else if (reportId == 'maintenance_report') {
                               try {
@@ -2554,15 +3189,13 @@ class _ReportsState extends State<Reports> {
                                   setState(() => isGenerating = false);
                               }
                             } else {
-                              // Default behavior for other reports (simulated delay)
-                              Future.delayed(Duration(seconds: 2), () {
-                                if (mounted) {
-                                  setState(() {
-                                    isGenerating = false;
-                                  });
-                                  _showSuccessDialog(title);
-                                }
-                              });
+                              if (mounted) {
+                                setState(() => isGenerating = false);
+                                ScaffoldMessenger.of(this.context).showSnackBar(
+                                    const SnackBar(
+                                        content: Text(
+                                            'Choose a supported report type.')));
+                              }
                             }
                           },
                           child: Text(
@@ -2623,7 +3256,8 @@ class _ReportsState extends State<Reports> {
                           Container(
                             padding: EdgeInsets.all(12),
                             decoration: BoxDecoration(
-                              color: Tone.bg(Colors.purple).withValues(alpha: 0.1),
+                              color:
+                                  Tone.bg(Colors.purple).withValues(alpha: 0.1),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Icon(
@@ -2676,7 +3310,8 @@ class _ReportsState extends State<Reports> {
                             color: Tone.bg(Colors.grey).withValues(alpha: 0.05),
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
-                              color: Tone.bg(Colors.grey).withValues(alpha: 0.2),
+                              color:
+                                  Tone.bg(Colors.grey).withValues(alpha: 0.2),
                             ),
                           ),
                           child: Row(
@@ -2867,7 +3502,8 @@ class _ReportsState extends State<Reports> {
                                   decoration: BoxDecoration(
                                     color: currentPage == index
                                         ? Constants.ctaColorLight
-                                        : Tone.bg(Colors.grey).withValues(alpha: 0.1),
+                                        : Tone.bg(Colors.grey)
+                                            .withValues(alpha: 0.1),
                                     borderRadius: BorderRadius.circular(4),
                                   ),
                                   child: Text(
@@ -2909,7 +3545,8 @@ class _ReportsState extends State<Reports> {
                       Expanded(
                         child: TextButton(
                           style: TextButton.styleFrom(
-                            backgroundColor: Tone.bg(Colors.grey).withValues(alpha: 0.1),
+                            backgroundColor:
+                                Tone.bg(Colors.grey).withValues(alpha: 0.1),
                             padding: EdgeInsets.symmetric(vertical: 12),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(
@@ -3010,948 +3647,151 @@ class _ReportsState extends State<Reports> {
     return true;
   }
 
-  void _showDownloadsDialog() {
-    if (_showUnavailableReportLibrary()) return;
+  void _showDownloadsDialog() => _showReportLibraryDialog('All reports');
+
+  void _showGeneratedReportsDialog() =>
+      _showReportLibraryDialog('Generated reports');
+
+  /// Every saved report, grouped by type, with a type filter. Updates while
+  /// open when the history reloads (retry, delete, new report).
+  void _showReportLibraryDialog(String title) {
+    String? filter; // a saved report type id, or null for all types
+    const preview = 5;
     showMobileDialog(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          int totalPages = (downloadedReports.length / itemsPerPage).ceil();
-          int startIndex = downloadsCurrentPage * itemsPerPage;
-          int endIndex = (startIndex + itemsPerPage < downloadedReports.length)
-              ? startIndex + itemsPerPage
-              : downloadedReports.length;
-          var currentPageReports =
-              downloadedReports.sublist(startIndex, endIndex);
-
-          // Helper function to get icon and color by report type
-          IconData _getReportIcon(String reportType) {
-            switch (reportType) {
-              case 'device_performance':
-                return FontAwesomeIcons.chartLine;
-              case 'temperature_analysis':
-                return FontAwesomeIcons.temperatureHalf;
-              case 'alerts_summary':
-                return FontAwesomeIcons.bellConcierge;
-              case 'maintenance':
-                return FontAwesomeIcons.screwdriverWrench;
-              case 'energy_consumption':
-                return FontAwesomeIcons.bolt;
-              case 'compliance':
-                return FontAwesomeIcons.shieldHalved;
-              default:
-                return FontAwesomeIcons.fileLines;
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => ValueListenableBuilder<int>(
+          valueListenable: _historyRevision,
+          builder: (dialogContext, _, __) {
+            final phone = isPhoneLayout(dialogContext);
+            final groups = groupSavedReports(downloadedReports);
+            if (filter != null && !groups.any((g) => g.id == filter)) {
+              filter = null;
             }
-          }
-
-          Color _getReportColor(String reportType) {
-            switch (reportType) {
-              case 'device_performance':
-                return Tone.auto(Color(0xFF4A90E2));
-              case 'temperature_analysis':
-                return Tone.auto(Color(0xFFE94B3C));
-              case 'alerts_summary':
-                return Tone.auto(Color(0xFFF5A623));
-              case 'maintenance':
-                return Tone.auto(Color(0xFF7B68EE));
-              case 'energy_consumption':
-                return Tone.auto(Color(0xFF50C878));
-              case 'compliance':
-                return Tone.auto(Color(0xFF9B59B6));
-              default:
-                return Tone.auto(Colors.grey);
+            final shown = filter == null
+                ? groups
+                : groups.where((g) => g.id == filter).toList();
+            Widget row(dynamic r) => phone
+                ? _phoneRecentReportRow(dialogContext, r)
+                : _buildModernReportItem(r);
+            Widget chip(String label, String? id) => Padding(
+                  padding: const EdgeInsets.only(right: 8, bottom: 8),
+                  child: ChoiceChip(
+                    key: ValueKey('report-library-filter-${id ?? 'all'}'),
+                    label: Text(label),
+                    selected: filter == id,
+                    onSelected: (_) => setDialogState(() => filter = id),
+                  ),
+                );
+            final Widget body;
+            if (isLoadingReports && downloadedReports.isEmpty) {
+              body = const Center(child: CircularProgressIndicator());
+            } else if (_reportHistoryFailed) {
+              body = SingleChildScrollView(child: _buildReportHistoryError());
+            } else if (downloadedReports.isEmpty) {
+              body = const SingleChildScrollView(
+                child: AppEmptyState(
+                  kind: AppEmptyStateKind.records,
+                  compact: true,
+                  title: 'No reports generated yet',
+                  message: 'Reports you create appear here, grouped by type.',
+                ),
+              );
+            } else {
+              body = ListView(children: [
+                for (final g in shown) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 14, 4, 6),
+                    child: Row(children: [
+                      Expanded(
+                        child: Text(g.title,
+                            style: GoogleFonts.inter(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: Tone.fg(const Color(0xFF1E293B)))),
+                      ),
+                      Text(
+                          '${g.reports.length} ${g.reports.length == 1 ? 'report' : 'reports'}',
+                          style: GoogleFonts.inter(
+                              fontSize: 12,
+                              color: Tone.fg(const Color(0xFF64748B)))),
+                    ]),
+                  ),
+                  for (final entry in (filter == null
+                          ? g.reports.take(preview).toList()
+                          : g.reports)
+                      .asMap()
+                      .entries) ...[
+                    if (entry.key > 0)
+                      Divider(
+                          height: 1, color: Tone.bg(const Color(0xFFE2E8F0))),
+                    row(entry.value),
+                  ],
+                  if (filter == null && g.reports.length > preview)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: () => setDialogState(() => filter = g.id),
+                        child: Text('Show all ${g.reports.length}'),
+                      ),
+                    ),
+                ],
+              ]);
             }
-          }
-
-          return MobileDialog(
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-            ),
-            backgroundColor: Tone.bg(Colors.white),
-            child: Container(
-              padding: EdgeInsets.all(24),
-              constraints: BoxConstraints(maxWidth: 900, maxHeight: 700),
-              decoration: BoxDecoration(
-                color: Tone.bg(Colors.white),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Header
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: Tone.bg(Colors.green).withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Icon(
-                              CupertinoIcons.arrow_down_circle,
-                              color: Tone.fg(Colors.green),
-                              size: 24,
-                            ),
-                          ),
-                          SizedBox(width: 12),
-                          Column(
+            return MobileDialog(
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16)),
+              backgroundColor: Tone.bg(Colors.white),
+              child: Container(
+                padding: const EdgeInsets.all(20),
+                constraints: BoxConstraints(
+                    maxWidth: 900,
+                    maxHeight: MediaQuery.of(dialogContext).size.height * .85),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      Expanded(
+                        child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
+                              Text(title,
+                                  style: GoogleFonts.inter(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w700,
+                                      color: Tone.fg(Colors.black87))),
                               Text(
-                                'Downloads This Month',
-                                style: GoogleFonts.inter(
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.w600,
-                                  color: Tone.fg(Colors.black87),
-                                ),
-                              ),
-                              Text(
-                                '${downloadedReports.length} total downloads',
-                                style: GoogleFonts.inter(
-                                  fontSize: 12,
-                                  color: Tone.fg(Colors.black54),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
+                                  '${downloadedReports.length} saved reports, grouped by type',
+                                  style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      color: Tone.fg(Colors.black54))),
+                            ]),
                       ),
                       IconButton(
-                        icon: Icon(CupertinoIcons.xmark, size: 20),
-                        onPressed: () => Navigator.pop(context),
+                        tooltip: 'Close',
+                        icon: const Icon(CupertinoIcons.xmark, size: 20),
+                        onPressed: () => Navigator.pop(dialogContext),
                       ),
+                    ]),
+                    if (groups.length > 1) ...[
+                      const SizedBox(height: 12),
+                      Wrap(children: [
+                        chip('All (${downloadedReports.length})', null),
+                        for (final g in groups)
+                          chip('${g.title} (${g.reports.length})', g.id),
+                      ]),
                     ],
-                  ),
-                  SizedBox(height: 24),
-
-                  // Report List
-                  Expanded(
-                    child: ListView.builder(
-                      itemCount: currentPageReports.length,
-                      itemBuilder: (context, index) {
-                        final report = currentPageReports[index];
-                        final reportType = report['report_type'] ?? '';
-                        final reportName =
-                            report['report_name'] ?? 'Unknown Report';
-                        final generatedBy = report['generated_by'] ?? 'Unknown';
-                        final generatedAt = report['generated_at'] ?? '';
-                        final fileSize = report['file_size'] ?? '0 MB';
-                        final pageCount = report['page_count'] ?? 0;
-                        final icon = _getReportIcon(reportType);
-                        final color = _getReportColor(reportType);
-
-                        // Format the date
-                        String formattedDate = generatedAt;
-                        try {
-                          final dateTime = DateTime.parse(generatedAt);
-                          formattedDate =
-                              '${dateTime.month}/${dateTime.day}/${dateTime.year} ${dateTime.hour}:${dateTime.minute.toString().padLeft(2, '0')}';
-                        } catch (e) {
-                          // Use as is if parsing fails
-                        }
-
-                        return Container(
-                          margin: EdgeInsets.only(bottom: 12),
-                          padding: EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: Tone.bg(Colors.grey).withValues(alpha: 0.05),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: Tone.bg(Colors.grey).withValues(alpha: 0.2),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              // Icon
-                              Container(
-                                padding: EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: color.withValues(alpha: 0.1),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Icon(
-                                  icon,
-                                  color: color,
-                                  size: 20,
-                                ),
-                              ),
-                              SizedBox(width: 16),
-
-                              // Report Details
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      reportName,
-                                      style: GoogleFonts.inter(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        color: Tone.fg(Colors.black87),
-                                      ),
-                                    ),
-                                    SizedBox(height: 6),
-                                    Row(
-                                      children: [
-                                        Icon(
-                                          CupertinoIcons.person,
-                                          size: 12,
-                                          color: Tone.fg(Colors.black54),
-                                        ),
-                                        SizedBox(width: 4),
-                                        Text(
-                                          generatedBy,
-                                          style: GoogleFonts.inter(
-                                            fontSize: 12,
-                                            color: Tone.fg(Colors.black54),
-                                          ),
-                                        ),
-                                        SizedBox(width: 16),
-                                        Icon(
-                                          CupertinoIcons.clock,
-                                          size: 12,
-                                          color: Tone.fg(Colors.black54),
-                                        ),
-                                        SizedBox(width: 4),
-                                        Text(
-                                          formattedDate,
-                                          style: GoogleFonts.inter(
-                                            fontSize: 12,
-                                            color: Tone.fg(Colors.black54),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    SizedBox(height: 6),
-                                    Row(
-                                      children: [
-                                        Icon(
-                                          CupertinoIcons.doc,
-                                          size: 12,
-                                          color: Tone.fg(Colors.black54),
-                                        ),
-                                        SizedBox(width: 4),
-                                        Text(
-                                          'PDF • $fileSize • $pageCount pages',
-                                          style: GoogleFonts.inter(
-                                            fontSize: 12,
-                                            color: Tone.fg(Colors.black54),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              ),
-
-                              // Actions
-                              Row(
-                                children: [
-                                  IconButton(
-                                    icon: Icon(
-                                      CupertinoIcons.eye,
-                                      size: 18,
-                                      color: Tone.fg(Colors.blue),
-                                    ),
-                                    onPressed: () {},
-                                    tooltip: 'View',
-                                  ),
-                                  IconButton(
-                                    icon: Icon(
-                                      CupertinoIcons.cloud_download,
-                                      size: 18,
-                                      color: Tone.fg(Colors.green),
-                                    ),
-                                    onPressed: () {},
-                                    tooltip: 'Download Again',
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-
-                  // Pagination
-                  if (totalPages > 1) ...[
-                    SizedBox(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Showing ${startIndex + 1}-$endIndex of ${downloadedReports.length}',
-                          style: GoogleFonts.inter(
-                            fontSize: 12,
-                            color: Tone.fg(Colors.black54),
-                          ),
-                        ),
-                        Row(
-                          children: [
-                            IconButton(
-                              icon: Icon(
-                                CupertinoIcons.chevron_left,
-                                size: 18,
-                              ),
-                              onPressed: downloadsCurrentPage > 0
-                                  ? () {
-                                      setDialogState(() {
-                                        downloadsCurrentPage--;
-                                      });
-                                    }
-                                  : null,
-                            ),
-                            ...List.generate(totalPages, (index) {
-                              return GestureDetector(
-                                onTap: () {
-                                  setDialogState(() {
-                                    downloadsCurrentPage = index;
-                                  });
-                                },
-                                child: Container(
-                                  margin: EdgeInsets.symmetric(horizontal: 4),
-                                  padding: EdgeInsets.all(8),
-                                  decoration: BoxDecoration(
-                                    color: downloadsCurrentPage == index
-                                        ? Constants.ctaColorLight
-                                        : Tone.bg(Colors.grey).withValues(alpha: 0.1),
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Text(
-                                    '${index + 1}',
-                                    style: GoogleFonts.inter(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w500,
-                                      color: downloadsCurrentPage == index
-                                          ? Tone.fg(Colors.white)
-                                          : Tone.fg(Colors.black54),
-                                    ),
-                                  ),
-                                ),
-                              );
-                            }),
-                            IconButton(
-                              icon: Icon(
-                                CupertinoIcons.chevron_right,
-                                size: 18,
-                              ),
-                              onPressed: downloadsCurrentPage < totalPages - 1
-                                  ? () {
-                                      setDialogState(() {
-                                        downloadsCurrentPage++;
-                                      });
-                                    }
-                                  : null,
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
+                    const SizedBox(height: 4),
+                    Flexible(child: body),
                   ],
-
-                  // Footer buttons
-                  SizedBox(height: 16),
-                  MobileFormRow(
-                    children: [
-                      Expanded(
-                        child: TextButton(
-                          style: TextButton.styleFrom(
-                            backgroundColor: Tone.bg(Colors.grey).withValues(alpha: 0.1),
-                            padding: EdgeInsets.symmetric(vertical: 12),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(
-                                  isPhoneLayout(context) ? 32 : 8),
-                            ),
-                          ),
-                          onPressed: () => Navigator.pop(context),
-                          child: Text(
-                            'Close',
-                            style: GoogleFonts.inter(
-                              fontSize: 14,
-                              color: Tone.fg(Colors.black87),
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                      ),
-                      SizedBox(width: 12),
-                      Expanded(
-                        child: TextButton(
-                          style: TextButton.styleFrom(
-                            backgroundColor: Constants.ctaColorLight,
-                            padding: EdgeInsets.symmetric(vertical: 12),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(
-                                  isPhoneLayout(context) ? 32 : 8),
-                            ),
-                          ),
-                          onPressed: () {
-                            // Export downloads list
-                          },
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                CupertinoIcons.square_arrow_up,
-                                size: 16,
-                                color: Tone.fg(Colors.white),
-                              ),
-                              SizedBox(width: 8),
-                              Text(
-                                'Export List',
-                                style: GoogleFonts.inter(
-                                  fontSize: 14,
-                                  color: Tone.fg(Colors.white),
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
-    ).then((_) {
-      // Reset page when dialog closes
-      setState(() {
-        downloadsCurrentPage = 0;
-      });
-    });
-  }
-
-  void _showGeneratedReportsDialog() {
-    if (_showUnavailableReportLibrary()) return;
-    showMobileDialog(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          int totalPages = (downloadedReports.length / itemsPerPage).ceil();
-          int startIndex = generatedCurrentPage * itemsPerPage;
-          int endIndex = (startIndex + itemsPerPage < downloadedReports.length)
-              ? startIndex + itemsPerPage
-              : downloadedReports.length;
-          var currentPageReports =
-              downloadedReports.sublist(startIndex, endIndex);
-
-          // Helper function to get icon by report type
-          IconData _getReportIcon(String reportType) {
-            switch (reportType) {
-              case 'device_performance':
-                return FontAwesomeIcons.chartLine;
-              case 'temperature_analysis':
-                return FontAwesomeIcons.temperatureHalf;
-              case 'alerts_summary':
-                return FontAwesomeIcons.bellConcierge;
-              case 'maintenance':
-                return FontAwesomeIcons.screwdriverWrench;
-              case 'energy_consumption':
-                return FontAwesomeIcons.bolt;
-              case 'compliance':
-                return FontAwesomeIcons.shieldHalved;
-              default:
-                return FontAwesomeIcons.fileLines;
-            }
-          }
-
-          Color _getReportColor(String reportType) {
-            switch (reportType) {
-              case 'device_performance':
-                return Tone.auto(Color(0xFF4A90E2));
-              case 'temperature_analysis':
-                return Tone.auto(Color(0xFFE94B3C));
-              case 'alerts_summary':
-                return Tone.auto(Color(0xFFF5A623));
-              case 'maintenance':
-                return Tone.auto(Color(0xFF7B68EE));
-              case 'energy_consumption':
-                return Tone.auto(Color(0xFF50C878));
-              case 'compliance':
-                return Tone.auto(Color(0xFF9B59B6));
-              default:
-                return Tone.auto(Colors.grey);
-            }
-          }
-
-          return MobileDialog(
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-            ),
-            backgroundColor: Tone.bg(Colors.white),
-            child: Container(
-              padding: EdgeInsets.all(24),
-              constraints: BoxConstraints(maxWidth: 900, maxHeight: 700),
-              decoration: BoxDecoration(
-                color: Tone.bg(Colors.white),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Header
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: Tone.bg(Colors.blue).withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Icon(
-                              CupertinoIcons.doc_text,
-                              color: Tone.fg(Colors.blue),
-                              size: 24,
-                            ),
-                          ),
-                          SizedBox(width: 12),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Reports Generated',
-                                style: GoogleFonts.inter(
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.w600,
-                                  color: Tone.fg(Colors.black87),
-                                ),
-                              ),
-                              Text(
-                                '${downloadedReports.length} total reports',
-                                style: GoogleFonts.inter(
-                                  fontSize: 12,
-                                  color: Tone.fg(Colors.black54),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                      IconButton(
-                        icon: Icon(CupertinoIcons.xmark, size: 20),
-                        onPressed: () => Navigator.pop(context),
-                      ),
-                    ],
-                  ),
-                  SizedBox(height: 24),
-
-                  // Report List
-                  Expanded(
-                    child: downloadedReports.isEmpty
-                        ? Center(
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(
-                                  CupertinoIcons.doc_text,
-                                  size: 64,
-                                  color: Tone.fg(Colors.grey.shade300),
-                                ),
-                                SizedBox(height: 16),
-                                Text(
-                                  'No reports generated yet',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w500,
-                                    color: Tone.fg(Colors.grey.shade500),
-                                  ),
-                                ),
-                                SizedBox(height: 8),
-                                Text(
-                                  'Generate a report from the options above',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 14,
-                                    color: Tone.fg(Colors.grey.shade400),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          )
-                        : ListView.builder(
-                            itemCount: currentPageReports.length,
-                            itemBuilder: (context, index) {
-                              final report = currentPageReports[index];
-                              final reportType = report['report_type'] ?? '';
-                              final reportName =
-                                  report['report_name'] ?? 'Unknown Report';
-                              final generatedBy =
-                                  report['generated_by'] ?? 'System';
-                              final generatedAt = report['generated_at'] ?? '';
-                              final fileSize = report['file_size'] ?? '';
-                              final status = report['status'] ?? 'completed';
-                              final icon = _getReportIcon(reportType);
-                              final color = _getReportColor(reportType);
-                              final isProcessing = status == 'generating';
-
-                              // Format the date
-                              String formattedDate = generatedAt;
-                              try {
-                                final dateTime = DateTime.parse(generatedAt);
-                                formattedDate =
-                                    '${dateTime.month}/${dateTime.day}/${dateTime.year} ${dateTime.hour}:${dateTime.minute.toString().padLeft(2, '0')}';
-                              } catch (e) {
-                                // Use as is if parsing fails
-                              }
-
-                              return Container(
-                                margin: EdgeInsets.only(bottom: 12),
-                                padding: EdgeInsets.all(16),
-                                decoration: BoxDecoration(
-                                  color: Tone.bg(Colors.grey).withValues(alpha: 0.05),
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(
-                                    color: Tone.bg(Colors.grey).withValues(alpha: 0.2),
-                                  ),
-                                ),
-                                child: Row(
-                                  children: [
-                                    // Icon
-                                    Container(
-                                      padding: EdgeInsets.all(12),
-                                      decoration: BoxDecoration(
-                                        color: color.withValues(alpha: 0.1),
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: Icon(
-                                        icon,
-                                        color: color,
-                                        size: 20,
-                                      ),
-                                    ),
-                                    SizedBox(width: 16),
-
-                                    // Report Details
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Row(
-                                            children: [
-                                              Expanded(
-                                                child: Text(
-                                                  reportName,
-                                                  style: GoogleFonts.inter(
-                                                    fontSize: 14,
-                                                    fontWeight: FontWeight.w600,
-                                                    color: Tone.fg(Colors.black87),
-                                                  ),
-                                                ),
-                                              ),
-                                              Container(
-                                                padding: EdgeInsets.symmetric(
-                                                  horizontal: 8,
-                                                  vertical: 4,
-                                                ),
-                                                decoration: BoxDecoration(
-                                                  color: isProcessing
-                                                      ? Tone.bg(Colors.orange)
-                                                          .withValues(
-                                                              alpha: 0.1)
-                                                      : Tone.bg(Colors.green).withValues(
-                                                          alpha: 0.1),
-                                                  borderRadius:
-                                                      BorderRadius.circular(4),
-                                                ),
-                                                child: Row(
-                                                  mainAxisSize:
-                                                      MainAxisSize.min,
-                                                  children: [
-                                                    if (isProcessing)
-                                                      Padding(
-                                                        padding:
-                                                            EdgeInsets.only(
-                                                                right: 4),
-                                                        child: SizedBox(
-                                                          width: 10,
-                                                          height: 10,
-                                                          child:
-                                                              CircularProgressIndicator(
-                                                            strokeWidth: 2,
-                                                            color:
-                                                                Tone.fg(Colors.orange),
-                                                          ),
-                                                        ),
-                                                      ),
-                                                    Text(
-                                                      status == 'completed'
-                                                          ? 'Ready'
-                                                          : status,
-                                                      style: GoogleFonts.inter(
-                                                        fontSize: 11,
-                                                        fontWeight:
-                                                            FontWeight.w500,
-                                                        color: isProcessing
-                                                            ? Tone.fg(Colors.orange)
-                                                            : Tone.fg(Colors.green),
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                          SizedBox(height: 6),
-                                          Row(
-                                            children: [
-                                              Icon(
-                                                CupertinoIcons.person,
-                                                size: 12,
-                                                color: Tone.fg(Colors.black54),
-                                              ),
-                                              SizedBox(width: 4),
-                                              Text(
-                                                generatedBy,
-                                                style: GoogleFonts.inter(
-                                                  fontSize: 12,
-                                                  color: Tone.fg(Colors.black54),
-                                                ),
-                                              ),
-                                              SizedBox(width: 16),
-                                              Icon(
-                                                CupertinoIcons.clock,
-                                                size: 12,
-                                                color: Tone.fg(Colors.black54),
-                                              ),
-                                              SizedBox(width: 4),
-                                              Text(
-                                                report.generatedDate,
-                                                style: GoogleFonts.inter(
-                                                  fontSize: 12,
-                                                  color: Tone.fg(Colors.black54),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                          SizedBox(height: 6),
-                                          Row(
-                                            children: [
-                                              Icon(
-                                                CupertinoIcons.doc,
-                                                size: 12,
-                                                color: Tone.fg(Colors.black54),
-                                              ),
-                                              SizedBox(width: 4),
-                                              Text(
-                                                '${report.format}${!isProcessing ? ' • ${report.fileSize}' : ''}',
-                                                style: GoogleFonts.inter(
-                                                  fontSize: 12,
-                                                  color: Tone.fg(Colors.black54),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-
-                                    // Actions
-                                    Row(
-                                      children: [
-                                        IconButton(
-                                          icon: Icon(
-                                            CupertinoIcons.eye,
-                                            size: 18,
-                                            color: isProcessing
-                                                ? Tone.fg(Colors.grey)
-                                                : Tone.fg(Colors.blue),
-                                          ),
-                                          onPressed:
-                                              isProcessing ? null : () {},
-                                          tooltip: 'View',
-                                        ),
-                                        IconButton(
-                                          icon: Icon(
-                                            CupertinoIcons.cloud_download,
-                                            size: 18,
-                                            color: isProcessing
-                                                ? Tone.fg(Colors.grey)
-                                                : Tone.fg(Colors.green),
-                                          ),
-                                          onPressed:
-                                              isProcessing ? null : () {},
-                                          tooltip: 'Download',
-                                        ),
-                                        IconButton(
-                                          icon: Icon(
-                                            CupertinoIcons.trash,
-                                            size: 18,
-                                            color: Tone.fg(Colors.red),
-                                          ),
-                                          onPressed: () {},
-                                          tooltip: 'Delete',
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              );
-                            },
-                          ),
-                  ),
-
-                  // Pagination
-                  if (totalPages > 1) ...[
-                    SizedBox(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Showing ${startIndex + 1}-$endIndex of ${generatedReports.length}',
-                          style: GoogleFonts.inter(
-                            fontSize: 12,
-                            color: Tone.fg(Colors.black54),
-                          ),
-                        ),
-                        Row(
-                          children: [
-                            IconButton(
-                              icon: Icon(
-                                CupertinoIcons.chevron_left,
-                                size: 18,
-                              ),
-                              onPressed: generatedCurrentPage > 0
-                                  ? () {
-                                      setDialogState(() {
-                                        generatedCurrentPage--;
-                                      });
-                                    }
-                                  : null,
-                            ),
-                            ...List.generate(totalPages, (index) {
-                              return GestureDetector(
-                                onTap: () {
-                                  setDialogState(() {
-                                    generatedCurrentPage = index;
-                                  });
-                                },
-                                child: Container(
-                                  margin: EdgeInsets.symmetric(horizontal: 4),
-                                  padding: EdgeInsets.all(8),
-                                  decoration: BoxDecoration(
-                                    color: generatedCurrentPage == index
-                                        ? Constants.ctaColorLight
-                                        : Tone.bg(Colors.grey).withValues(alpha: 0.1),
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Text(
-                                    '${index + 1}',
-                                    style: GoogleFonts.inter(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w500,
-                                      color: generatedCurrentPage == index
-                                          ? Tone.fg(Colors.white)
-                                          : Tone.fg(Colors.black54),
-                                    ),
-                                  ),
-                                ),
-                              );
-                            }),
-                            IconButton(
-                              icon: Icon(
-                                CupertinoIcons.chevron_right,
-                                size: 18,
-                              ),
-                              onPressed: generatedCurrentPage < totalPages - 1
-                                  ? () {
-                                      setDialogState(() {
-                                        generatedCurrentPage++;
-                                      });
-                                    }
-                                  : null,
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ],
-
-                  // Footer buttons
-                  SizedBox(height: 16),
-                  MobileFormRow(
-                    children: [
-                      Expanded(
-                        child: TextButton(
-                          style: TextButton.styleFrom(
-                            backgroundColor: Tone.bg(Colors.grey).withValues(alpha: 0.1),
-                            padding: EdgeInsets.symmetric(vertical: 12),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(
-                                  isPhoneLayout(context) ? 32 : 8),
-                            ),
-                          ),
-                          onPressed: () => Navigator.pop(context),
-                          child: Text(
-                            'Close',
-                            style: GoogleFonts.inter(
-                              fontSize: 14,
-                              color: Tone.fg(Colors.black87),
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                      ),
-                      SizedBox(width: 12),
-                      Expanded(
-                        child: TextButton(
-                          style: TextButton.styleFrom(
-                            backgroundColor: Constants.ctaColorLight,
-                            padding: EdgeInsets.symmetric(vertical: 12),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(
-                                  isPhoneLayout(context) ? 32 : 8),
-                            ),
-                          ),
-                          onPressed: () {
-                            // Generate new report
-                            Navigator.pop(context);
-                          },
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                CupertinoIcons.add_circled,
-                                size: 16,
-                                color: Tone.fg(Colors.white),
-                              ),
-                              SizedBox(width: 8),
-                              Text(
-                                'Generate New',
-                                style: GoogleFonts.inter(
-                                  fontSize: 14,
-                                  color: Tone.fg(Colors.white),
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    ).then((_) {
-      // Reset page when dialog closes
-      setState(() {
-        generatedCurrentPage = 0;
-      });
-    });
+    );
   }
 
   void _showSuccessDialog(String reportName) {
@@ -4008,7 +3848,8 @@ class _ReportsState extends State<Reports> {
                   Expanded(
                     child: TextButton(
                       style: TextButton.styleFrom(
-                        backgroundColor: Tone.bg(Colors.grey).withValues(alpha: 0.1),
+                        backgroundColor:
+                            Tone.bg(Colors.grey).withValues(alpha: 0.1),
                         padding: EdgeInsets.symmetric(vertical: 12),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(
@@ -4089,10 +3930,12 @@ class _ReportsState extends State<Reports> {
     );
   }
 
-  void _showPDFPreviewDialog(String reportName, [String? reportType]) {
+  void _showPDFPreviewDialog(String reportName,
+      [String? reportType, Map<String, dynamic>? snapshot]) {
     // Build the actual PDF document based on report type
-    final pw.Document pdfDoc =
-        _buildPDFDocumentForType(reportType ?? 'device_performance');
+    final pw.Document pdfDoc = snapshot != null
+        ? buildModernReportPdf(snapshot)
+        : _buildPDFDocumentForType(reportType ?? 'device_performance');
 
     showMobileDialog(
       context: context,
@@ -4172,7 +4015,8 @@ class _ReportsState extends State<Reports> {
                           _showDownloadDialog(
                             reportName,
                             onGenerate: () => _generateAndSavePDF(
-                                reportType ?? 'device_performance'),
+                                reportType ?? 'device_performance',
+                                snapshot: snapshot),
                           );
                         },
                         icon: Icon(CupertinoIcons.cloud_download,
@@ -4396,7 +4240,8 @@ class _ReportsState extends State<Reports> {
           decoration: BoxDecoration(
             color: Tone.bg(Colors.blue).withValues(alpha: 0.05),
             borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: Tone.bg(Colors.blue).withValues(alpha: 0.2)),
+            border:
+                Border.all(color: Tone.bg(Colors.blue).withValues(alpha: 0.2)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -4420,12 +4265,16 @@ class _ReportsState extends State<Reports> {
               _buildFindingItem(
                   'Fleet Health: $healthyDevices/${lastGeneratedReportData!.length} devices in good condition',
                   avgUptime > 85 ? Icons.check_circle : Icons.warning,
-                  avgUptime > 85 ? Tone.auto(Colors.green) : Tone.auto(Colors.orange),
+                  avgUptime > 85
+                      ? Tone.auto(Colors.green)
+                      : Tone.auto(Colors.orange),
                   zoomLevel),
               _buildFindingItem(
                   'Average Uptime: ${avgUptime.toStringAsFixed(1)}% ${avgUptime > 90 ? "(Excellent)" : avgUptime > 80 ? "(Good)" : "(Needs Attention)"}',
                   Icons.access_time,
-                  avgUptime > 85 ? Tone.auto(Colors.green) : Tone.auto(Colors.orange),
+                  avgUptime > 85
+                      ? Tone.auto(Colors.green)
+                      : Tone.auto(Colors.orange),
                   zoomLevel),
               _buildFindingItem(
                   'Total Power Consumption: ${totalPower.toStringAsFixed(1)} kWh across all devices',
@@ -4490,7 +4339,8 @@ class _ReportsState extends State<Reports> {
         // Performance Highlights Table
         Container(
           decoration: BoxDecoration(
-            border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+            border:
+                Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
             borderRadius: BorderRadius.circular(4),
           ),
           child: Column(
@@ -4540,7 +4390,8 @@ class _ReportsState extends State<Reports> {
           decoration: BoxDecoration(
             color: Tone.bg(Colors.green).withValues(alpha: 0.05),
             borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: Tone.bg(Colors.green).withValues(alpha: 0.2)),
+            border:
+                Border.all(color: Tone.bg(Colors.green).withValues(alpha: 0.2)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -4589,7 +4440,9 @@ class _ReportsState extends State<Reports> {
             child: Text(
               text,
               style: GoogleFonts.inter(
-                  fontSize: 8 * zoomLevel, color: Tone.fg(Colors.black87), height: 1.3),
+                  fontSize: 8 * zoomLevel,
+                  color: Tone.fg(Colors.black87),
+                  height: 1.3),
             ),
           ),
         ],
@@ -4635,7 +4488,8 @@ class _ReportsState extends State<Reports> {
           horizontal: 8 * zoomLevel, vertical: 6 * zoomLevel),
       decoration: BoxDecoration(
         border: Border(
-            bottom: BorderSide(color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
+            bottom:
+                BorderSide(color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
       ),
       child: Row(
         children: [
@@ -4676,7 +4530,8 @@ class _ReportsState extends State<Reports> {
         children: [
           Text('• ',
               style: GoogleFonts.inter(
-                  fontSize: 8 * zoomLevel, color: Tone.fg(Colors.green.shade700))),
+                  fontSize: 8 * zoomLevel,
+                  color: Tone.fg(Colors.green.shade700))),
           Expanded(
             child: Text(
               text,
@@ -4734,7 +4589,8 @@ class _ReportsState extends State<Reports> {
                             color: Tone.fg(Colors.blue))),
                     Text('Total Devices',
                         style: GoogleFonts.inter(
-                            fontSize: 7 * zoomLevel, color: Tone.fg(Colors.black54))),
+                            fontSize: 7 * zoomLevel,
+                            color: Tone.fg(Colors.black54))),
                   ],
                 ),
               ),
@@ -4756,7 +4612,8 @@ class _ReportsState extends State<Reports> {
                             color: Tone.fg(Colors.green))),
                     Text('Avg Uptime',
                         style: GoogleFonts.inter(
-                            fontSize: 7 * zoomLevel, color: Tone.fg(Colors.black54))),
+                            fontSize: 7 * zoomLevel,
+                            color: Tone.fg(Colors.black54))),
                   ],
                 ),
               ),
@@ -4778,7 +4635,8 @@ class _ReportsState extends State<Reports> {
                             color: Tone.fg(Colors.orange))),
                     Text('Total kWh',
                         style: GoogleFonts.inter(
-                            fontSize: 7 * zoomLevel, color: Tone.fg(Colors.black54))),
+                            fontSize: 7 * zoomLevel,
+                            color: Tone.fg(Colors.black54))),
                   ],
                 ),
               ),
@@ -4791,7 +4649,8 @@ class _ReportsState extends State<Reports> {
         // Main metrics table
         Container(
           decoration: BoxDecoration(
-            border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+            border:
+                Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
             borderRadius: BorderRadius.circular(4),
           ),
           child: Column(
@@ -4849,7 +4708,8 @@ class _ReportsState extends State<Reports> {
                     decoration: BoxDecoration(
                       border: Border(
                           bottom: BorderSide(
-                              color: Tone.bg(Colors.grey).withValues(alpha: 0.1))),
+                              color:
+                                  Tone.bg(Colors.grey).withValues(alpha: 0.1))),
                       color: device.uptime < 80
                           ? Tone.bg(Colors.red).withValues(alpha: 0.02)
                           : null,
@@ -4881,8 +4741,10 @@ class _ReportsState extends State<Reports> {
                               color: device.uptime > 90
                                   ? Tone.bg(Colors.green).withValues(alpha: 0.1)
                                   : device.uptime > 80
-                                      ? Tone.bg(Colors.orange).withValues(alpha: 0.1)
-                                      : Tone.bg(Colors.red).withValues(alpha: 0.1),
+                                      ? Tone.bg(Colors.orange)
+                                          .withValues(alpha: 0.1)
+                                      : Tone.bg(Colors.red)
+                                          .withValues(alpha: 0.1),
                               borderRadius: BorderRadius.circular(3),
                             ),
                             child: Text(
@@ -4938,7 +4800,8 @@ class _ReportsState extends State<Reports> {
         // Additional details table
         Container(
           decoration: BoxDecoration(
-            border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+            border:
+                Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
             borderRadius: BorderRadius.circular(4),
           ),
           child: Column(
@@ -5000,7 +4863,8 @@ class _ReportsState extends State<Reports> {
                     decoration: BoxDecoration(
                       border: Border(
                           bottom: BorderSide(
-                              color: Tone.bg(Colors.grey).withValues(alpha: 0.1))),
+                              color:
+                                  Tone.bg(Colors.grey).withValues(alpha: 0.1))),
                     ),
                     child: Row(
                       children: [
@@ -5021,7 +4885,8 @@ class _ReportsState extends State<Reports> {
                             child: Text(
                                 '${device.maxTemperature.toStringAsFixed(1)}°',
                                 style: GoogleFonts.inter(
-                                    fontSize: 7 * zoomLevel, color: Tone.fg(Colors.red)),
+                                    fontSize: 7 * zoomLevel,
+                                    color: Tone.fg(Colors.red)),
                                 textAlign: TextAlign.center)),
                         Expanded(
                             child: Text(
@@ -5080,7 +4945,8 @@ class _ReportsState extends State<Reports> {
           decoration: BoxDecoration(
             color: Tone.bg(Colors.blue).withValues(alpha: 0.02),
             borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: Tone.bg(Colors.blue).withValues(alpha: 0.2)),
+            border:
+                Border.all(color: Tone.bg(Colors.blue).withValues(alpha: 0.2)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -5101,7 +4967,8 @@ class _ReportsState extends State<Reports> {
                           getTitlesWidget: (value, meta) => Text(
                             '${value.toInt()}°C',
                             style: GoogleFonts.inter(
-                                fontSize: 7 * zoomLevel, color: Tone.fg(Colors.black54)),
+                                fontSize: 7 * zoomLevel,
+                                color: Tone.fg(Colors.black54)),
                           ),
                         ),
                       ),
@@ -5131,7 +4998,8 @@ class _ReportsState extends State<Reports> {
                     borderData: FlBorderData(
                         show: true,
                         border: Border.all(
-                            color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
+                            color:
+                                Tone.bg(Colors.grey).withValues(alpha: 0.2))),
                     lineBarsData: [
                       // Average temperature line
                       LineChartBarData(
@@ -5147,7 +5015,8 @@ class _ReportsState extends State<Reports> {
                         dotData: FlDotData(show: true),
                         belowBarData: BarAreaData(
                             show: true,
-                            color: Tone.auto(Colors.blue).withValues(alpha: 0.1)),
+                            color:
+                                Tone.auto(Colors.blue).withValues(alpha: 0.1)),
                       ),
                       // Max temperature line
                       LineChartBarData(
@@ -5303,7 +5172,8 @@ class _ReportsState extends State<Reports> {
           decoration: BoxDecoration(
             color: Tone.bg(Colors.orange).withValues(alpha: 0.02),
             borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: Tone.bg(Colors.orange).withValues(alpha: 0.2)),
+            border: Border.all(
+                color: Tone.bg(Colors.orange).withValues(alpha: 0.2)),
           ),
           child: Column(
             children: [
@@ -5491,7 +5361,8 @@ class _ReportsState extends State<Reports> {
           decoration: BoxDecoration(
             color: Tone.bg(Colors.green).withValues(alpha: 0.02),
             borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: Tone.bg(Colors.green).withValues(alpha: 0.2)),
+            border:
+                Border.all(color: Tone.bg(Colors.green).withValues(alpha: 0.2)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -5514,7 +5385,8 @@ class _ReportsState extends State<Reports> {
                           getTitlesWidget: (value, meta) => Text(
                             '${value.toInt()}%',
                             style: GoogleFonts.inter(
-                                fontSize: 7 * zoomLevel, color: Tone.fg(Colors.black54)),
+                                fontSize: 7 * zoomLevel,
+                                color: Tone.fg(Colors.black54)),
                           ),
                         ),
                       ),
@@ -5548,7 +5420,8 @@ class _ReportsState extends State<Reports> {
                     borderData: FlBorderData(
                         show: true,
                         border: Border.all(
-                            color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
+                            color:
+                                Tone.bg(Colors.grey).withValues(alpha: 0.2))),
                     barGroups:
                         lastGeneratedReportData!.asMap().entries.map((e) {
                       return BarChartGroupData(
@@ -5682,7 +5555,8 @@ class _ReportsState extends State<Reports> {
               margin: EdgeInsets.only(bottom: 12 * zoomLevel),
               padding: EdgeInsets.all(10 * zoomLevel),
               decoration: BoxDecoration(
-                border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.2)),
+                border: Border.all(
+                    color: Tone.bg(Colors.grey).withValues(alpha: 0.2)),
                 borderRadius: BorderRadius.circular(4),
               ),
               child: Column(
@@ -5774,7 +5648,8 @@ class _ReportsState extends State<Reports> {
           decoration: BoxDecoration(
             color: Tone.bg(Colors.purple).withValues(alpha: 0.02),
             borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: Tone.bg(Colors.purple).withValues(alpha: 0.2)),
+            border: Border.all(
+                color: Tone.bg(Colors.purple).withValues(alpha: 0.2)),
           ),
           child: Column(
             children: [
@@ -5898,8 +5773,8 @@ class _ReportsState extends State<Reports> {
                   decoration: BoxDecoration(
                     color: Tone.bg(Colors.red).withValues(alpha: 0.05),
                     borderRadius: BorderRadius.circular(4),
-                    border:
-                        Border.all(color: Tone.bg(Colors.red).withValues(alpha: 0.2)),
+                    border: Border.all(
+                        color: Tone.bg(Colors.red).withValues(alpha: 0.2)),
                   ),
                   child: Row(
                     children: [
@@ -6087,7 +5962,8 @@ class _ReportsState extends State<Reports> {
                   vertical: 6 * zoomLevel, horizontal: 12 * zoomLevel),
               decoration: BoxDecoration(
                 border: Border(
-                  bottom: BorderSide(color: Tone.bg(Colors.grey).withValues(alpha: 0.2)),
+                  bottom: BorderSide(
+                      color: Tone.bg(Colors.grey).withValues(alpha: 0.2)),
                 ),
               ),
               child: Row(
@@ -6105,13 +5981,15 @@ class _ReportsState extends State<Reports> {
                   Expanded(
                     child: Text('${minTemp.toStringAsFixed(1)}°',
                         style: GoogleFonts.inter(
-                            fontSize: 8 * zoomLevel, color: Tone.fg(Colors.blue)),
+                            fontSize: 8 * zoomLevel,
+                            color: Tone.fg(Colors.blue)),
                         textAlign: TextAlign.center),
                   ),
                   Expanded(
                     child: Text('${maxTemp.toStringAsFixed(1)}°',
                         style: GoogleFonts.inter(
-                            fontSize: 8 * zoomLevel, color: Tone.fg(Colors.red)),
+                            fontSize: 8 * zoomLevel,
+                            color: Tone.fg(Colors.red)),
                         textAlign: TextAlign.center),
                   ),
                 ],
@@ -6186,7 +6064,8 @@ class _ReportsState extends State<Reports> {
                   vertical: 6 * zoomLevel, horizontal: 12 * zoomLevel),
               decoration: BoxDecoration(
                 border: Border(
-                  bottom: BorderSide(color: Tone.bg(Colors.grey).withValues(alpha: 0.2)),
+                  bottom: BorderSide(
+                      color: Tone.bg(Colors.grey).withValues(alpha: 0.2)),
                 ),
               ),
               child: Row(
@@ -6310,7 +6189,8 @@ class _ReportsState extends State<Reports> {
                   vertical: 6 * zoomLevel, horizontal: 12 * zoomLevel),
               decoration: BoxDecoration(
                 border: Border(
-                  bottom: BorderSide(color: Tone.bg(Colors.grey).withValues(alpha: 0.2)),
+                  bottom: BorderSide(
+                      color: Tone.bg(Colors.grey).withValues(alpha: 0.2)),
                 ),
               ),
               child: Row(
@@ -6376,7 +6256,8 @@ class _ReportsState extends State<Reports> {
             padding: EdgeInsets.all(12 * zoomLevel),
             decoration: BoxDecoration(
               color: Tone.bg(Colors.white),
-              border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+              border: Border.all(
+                  color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Column(
@@ -6401,7 +6282,8 @@ class _ReportsState extends State<Reports> {
             padding: EdgeInsets.all(12 * zoomLevel),
             decoration: BoxDecoration(
               color: Tone.bg(Colors.white),
-              border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+              border: Border.all(
+                  color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Column(
@@ -6426,7 +6308,8 @@ class _ReportsState extends State<Reports> {
             padding: EdgeInsets.all(12 * zoomLevel),
             decoration: BoxDecoration(
               color: Tone.bg(Colors.white),
-              border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+              border: Border.all(
+                  color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Column(
@@ -6504,7 +6387,8 @@ class _ReportsState extends State<Reports> {
                     child: Text(
                       date.substring(5),
                       style: GoogleFonts.inter(
-                          fontSize: 6 * zoomLevel, color: Tone.fg(Colors.black54)),
+                          fontSize: 6 * zoomLevel,
+                          color: Tone.fg(Colors.black54)),
                     ),
                   );
                 }
@@ -6517,7 +6401,8 @@ class _ReportsState extends State<Reports> {
         ),
         borderData: FlBorderData(
             show: true,
-            border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
+            border:
+                Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
         lineBarsData: [
           // Average line
           LineChartBarData(
@@ -6627,7 +6512,8 @@ class _ReportsState extends State<Reports> {
                     child: Text(
                       date.substring(5),
                       style: GoogleFonts.inter(
-                          fontSize: 6 * zoomLevel, color: Tone.fg(Colors.black54)),
+                          fontSize: 6 * zoomLevel,
+                          color: Tone.fg(Colors.black54)),
                     ),
                   );
                 }
@@ -6640,7 +6526,8 @@ class _ReportsState extends State<Reports> {
         ),
         borderData: FlBorderData(
             show: true,
-            border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
+            border:
+                Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
         lineBarsData: [
           // Total line
           LineChartBarData(
@@ -6711,7 +6598,8 @@ class _ReportsState extends State<Reports> {
                     child: Text(
                       date.substring(5),
                       style: GoogleFonts.inter(
-                          fontSize: 6 * zoomLevel, color: Tone.fg(Colors.black54)),
+                          fontSize: 6 * zoomLevel,
+                          color: Tone.fg(Colors.black54)),
                     ),
                   );
                 }
@@ -6724,7 +6612,8 @@ class _ReportsState extends State<Reports> {
         ),
         borderData: FlBorderData(
             show: true,
-            border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
+            border:
+                Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
         barGroups: sortedEntries.asMap().entries.map((entry) {
           return BarChartGroupData(
             x: entry.key,
@@ -6874,7 +6763,8 @@ class _ReportsState extends State<Reports> {
           decoration: BoxDecoration(
             color: Tone.bg(Colors.orange).withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: Tone.bg(Colors.orange).withValues(alpha: 0.3)),
+            border: Border.all(
+                color: Tone.bg(Colors.orange).withValues(alpha: 0.3)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -7043,13 +6933,16 @@ class _ReportsState extends State<Reports> {
     );
   }
 
-  Future<String> _generateAndSavePDF(String reportType) async {
+  Future<String> _generateAndSavePDF(String reportType,
+      {Map<String, dynamic>? snapshot}) async {
     final now = DateTime.now();
     String filename =
         '${reportType}_${DateFormat('yyyyMMdd_HHmmss').format(now)}.pdf';
 
     // Build the full PDF document
-    final pdf = _buildPDFDocumentForType(reportType);
+    final pdf = snapshot != null
+        ? buildModernReportPdf(snapshot)
+        : _buildPDFDocumentForType(reportType);
 
     // Generate PDF bytes
     final bytes = await pdf.save();
@@ -7093,996 +6986,92 @@ class _ReportsState extends State<Reports> {
   // PDF DOCUMENT BUILDER - Routes to correct report type
   // ============================================================================
 
-  pw.Document _buildPDFDocumentForType(String reportType) {
-    switch (reportType) {
-      case 'alerts_summary':
-        return _buildAlertsReportPDF();
-      case 'maintenance_report':
-        return _buildMaintenanceReportPDF();
-      case 'temperature_analysis':
-        return _buildDailyDataPDF();
-      case 'device_performance':
-      default:
-        return _buildDailyDataPDF();
+  pw.Document _buildPDFDocumentForType(String reportType) =>
+      buildModernReportPdf(_currentReportSnapshot(reportType));
+
+  Map<String, dynamic> _currentReportSnapshot(String type) {
+    Map<String, dynamic> data = {};
+    String? start, end;
+    if (type == 'alerts_summary') {
+      final d = lastGeneratedAlertsReportData;
+      start = lastGeneratedAlertsReportStartDate;
+      end = lastGeneratedAlertsReportEndDate;
+      if (d != null)
+        data = {
+          'overall_statistics': d.overallStats,
+          'alerts_by_severity': d.alertsBySeverity,
+          'alerts_by_device': d.alertsByDevice,
+          'alerts_by_type': d.alertsByType,
+          'daily_trend': d.dailyTrend,
+          'recent_active_alerts': d.recentActiveAlerts
+        };
+    } else if (type == 'maintenance_report') {
+      final d = lastGeneratedMaintenanceReportData;
+      start = lastGeneratedMaintenanceReportStartDate;
+      end = lastGeneratedMaintenanceReportEndDate;
+      if (d != null)
+        data = {
+          'overall_statistics': d.overallStats,
+          'monthly_trend': d.monthlyTrend,
+          'maintenance_by_device': d.maintenanceByDevice,
+          'maintenance_by_type': d.maintenanceByType,
+          'maintenance_by_priority': d.maintenanceByPriority,
+          'cost_analysis': d.costAnalysis,
+          'overdue_maintenance': d.overdueMaintenance,
+          'upcoming_maintenance': d.upcomingMaintenance,
+          'recent_completed': d.recentCompleted
+        };
+    } else if (type == 'temperature_analysis' ||
+        type == 'temperature_analytics') {
+      start = lastGeneratedTempReportStartDate;
+      end = lastGeneratedTempReportEndDate;
+      data = {
+        'devices': (lastGeneratedTempReportData ?? [])
+            .map((d) => {
+                  'device_id': d.deviceId,
+                  'device_name': d.deviceName,
+                  'avg_temperature': d.avgTemperature,
+                  'min_temperature': d.minTemperature,
+                  'max_temperature': d.maxTemperature,
+                  'total_readings': d.totalReadings,
+                  'daily_trends': d.dailyTrends,
+                  'sensor_statistics': d.sensorStats
+                })
+            .toList()
+      };
+    } else {
+      start = lastGeneratedReportStartDate;
+      end = lastGeneratedReportEndDate;
+      data = {
+        'summary': {
+          'metric': lastGeneratedReportMetric ?? 'all',
+          'report_kind': lastGeneratedReportKind,
+        },
+        'devices': (lastGeneratedReportData ?? [])
+            .map((d) => {
+                  'device_id': d.deviceId,
+                  'device_name': d.deviceName,
+                  'analytics': d.analytics,
+                  if (d.dataError != null) 'data_error': d.dataError
+                })
+            .toList()
+      };
     }
-  }
-
-  // ============================================================================
-  // DAILY DATA REPORT PDF (Temperature, Pressure, Door, Energy, Compressor)
-  // ============================================================================
-
-  pw.Document _buildDailyDataPDF() {
-    final pdf = pw.Document();
-    final now = DateTime.now();
-    final dateFormat = DateFormat('MMMM dd, yyyy');
-    final headerStyle = pw.TextStyle(
-        fontSize: 20, fontWeight: pw.FontWeight.bold, color: PdfColors.blue800);
-    final sectionStyle = pw.TextStyle(
-        fontSize: 14, fontWeight: pw.FontWeight.bold, color: PdfColors.blue900);
-    final subStyle = pw.TextStyle(fontSize: 10, color: PdfColors.grey700);
-
-    // Use device performance data if available, else temperature data
-    final hasDevicePerf =
-        lastGeneratedReportData != null && lastGeneratedReportData!.isNotEmpty;
-    final hasTempData = lastGeneratedTempReportData != null &&
-        lastGeneratedTempReportData!.isNotEmpty;
-
-    final startDate = lastGeneratedReportStartDate ??
-        lastGeneratedTempReportStartDate ??
-        'N/A';
-    final endDate =
-        lastGeneratedReportEndDate ?? lastGeneratedTempReportEndDate ?? 'N/A';
-    final period =
-        lastGeneratedReportPeriod ?? lastGeneratedTempReportPeriod ?? 'N/A';
-
-    pdf.addPage(
-      pw.MultiPage(
-        pageFormat: PdfPageFormat.a4,
-        margin: pw.EdgeInsets.all(32),
-        header: (context) => pw.Container(
-          padding: pw.EdgeInsets.only(bottom: 12),
-          decoration: pw.BoxDecoration(
-            border: pw.Border(
-                bottom: pw.BorderSide(width: 2, color: PdfColors.blue800)),
-          ),
-          child: pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-            children: [
-              pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Text('Artic Sentinel', style: headerStyle),
-                  pw.SizedBox(height: 4),
-                  pw.Text('Daily Data Report', style: subStyle),
-                ],
-              ),
-              pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.end,
-                children: [
-                  pw.Text('Generated: ${dateFormat.format(now)}',
-                      style: pw.TextStyle(fontSize: 9)),
-                  pw.Text('Period: $startDate to $endDate',
-                      style: pw.TextStyle(fontSize: 9)),
-                  pw.Text('Range: $period',
-                      style:
-                          pw.TextStyle(fontSize: 9, color: PdfColors.grey600)),
-                ],
-              ),
-            ],
-          ),
-        ),
-        footer: (context) => pw.Container(
-          alignment: pw.Alignment.centerRight,
-          margin: pw.EdgeInsets.only(top: 8),
-          child: pw.Text('Page ${context.pageNumber} of ${context.pagesCount}',
-              style: pw.TextStyle(fontSize: 8, color: PdfColors.grey500)),
-        ),
-        build: (context) {
-          List<pw.Widget> content = [];
-
-          if (hasDevicePerf) {
-            for (var device in lastGeneratedReportData!) {
-              // Device header
-              content.add(pw.Container(
-                padding: pw.EdgeInsets.symmetric(vertical: 8, horizontal: 12),
-                margin: pw.EdgeInsets.only(bottom: 8),
-                decoration: pw.BoxDecoration(
-                  color: PdfColors.blue50,
-                  borderRadius: pw.BorderRadius.circular(4),
-                ),
-                child: pw.Text(
-                    'Device: ${device.deviceName} (${device.deviceId})',
-                    style: pw.TextStyle(
-                        fontSize: 13,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColors.blue900)),
-              ));
-
-              // Temperature Section
-              content.add(pw.Text('Temperature', style: sectionStyle));
-              content.add(pw.SizedBox(height: 6));
-              content.add(pw.Table(
-                border: pw.TableBorder.all(color: PdfColors.grey300),
-                columnWidths: {
-                  0: pw.FlexColumnWidth(2),
-                  1: pw.FlexColumnWidth(1.5),
-                },
-                children: [
-                  _pdfMetricRow('Average Temperature',
-                      '${device.avgTemperature.toStringAsFixed(1)}°C'),
-                  _pdfMetricRow('Minimum Temperature',
-                      '${device.minTemperature.toStringAsFixed(1)}°C'),
-                  _pdfMetricRow('Maximum Temperature',
-                      '${device.maxTemperature.toStringAsFixed(1)}°C'),
-                ],
-              ));
-              content.add(pw.SizedBox(height: 6));
-
-              // Daily temperature table
-              if (device.dailyTemperatureData != null &&
-                  device.dailyTemperatureData!.isNotEmpty) {
-                content.add(pw.Table(
-                  border: pw.TableBorder.all(color: PdfColors.grey300),
-                  children: [
-                    pw.TableRow(
-                      decoration: pw.BoxDecoration(color: PdfColors.grey200),
-                      children: [
-                        _buildPdfTableHeader('Date'),
-                        _buildPdfTableHeader('Avg (°C)'),
-                        _buildPdfTableHeader('Min (°C)'),
-                        _buildPdfTableHeader('Max (°C)'),
-                      ],
-                    ),
-                    ...device.dailyTemperatureData!
-                        .take(31)
-                        .map((d) => pw.TableRow(
-                              children: [
-                                _buildPdfTableCell('${d['date'] ?? ''}'),
-                                _buildPdfTableCell(
-                                    '${(d['avg_temperature'] ?? 0).toStringAsFixed(1)}'),
-                                _buildPdfTableCell(
-                                    '${(d['min_temperature'] ?? 0).toStringAsFixed(1)}'),
-                                _buildPdfTableCell(
-                                    '${(d['max_temperature'] ?? 0).toStringAsFixed(1)}'),
-                              ],
-                            )),
-                  ],
-                ));
-              }
-              content.add(pw.SizedBox(height: 12));
-
-              // Pressure Section
-              content.add(pw.Text('Pressure', style: sectionStyle));
-              content.add(pw.SizedBox(height: 6));
-              content.add(pw.Table(
-                border: pw.TableBorder.all(color: PdfColors.grey300),
-                columnWidths: {
-                  0: pw.FlexColumnWidth(2),
-                  1: pw.FlexColumnWidth(1.5),
-                },
-                children: [
-                  _pdfMetricRow('Average Pressure',
-                      '${device.avgPressure.toStringAsFixed(1)} PSI'),
-                ],
-              ));
-              if (device.dailyPressureData != null &&
-                  device.dailyPressureData!.isNotEmpty) {
-                content.add(pw.SizedBox(height: 6));
-                content.add(pw.Table(
-                  border: pw.TableBorder.all(color: PdfColors.grey300),
-                  children: [
-                    pw.TableRow(
-                      decoration: pw.BoxDecoration(color: PdfColors.grey200),
-                      children: [
-                        _buildPdfTableHeader('Date'),
-                        _buildPdfTableHeader('Avg (PSI)'),
-                        _buildPdfTableHeader('Min (PSI)'),
-                        _buildPdfTableHeader('Max (PSI)'),
-                      ],
-                    ),
-                    ...device.dailyPressureData!
-                        .take(31)
-                        .map((d) => pw.TableRow(
-                              children: [
-                                _buildPdfTableCell('${d['date'] ?? ''}'),
-                                _buildPdfTableCell(
-                                    '${(d['avg_pressure'] ?? 0).toStringAsFixed(1)}'),
-                                _buildPdfTableCell(
-                                    '${(d['min_pressure'] ?? 0).toStringAsFixed(1)}'),
-                                _buildPdfTableCell(
-                                    '${(d['max_pressure'] ?? 0).toStringAsFixed(1)}'),
-                              ],
-                            )),
-                  ],
-                ));
-              }
-              content.add(pw.SizedBox(height: 12));
-
-              // Door Opens Section
-              content.add(pw.Text('Door Opens', style: sectionStyle));
-              content.add(pw.SizedBox(height: 6));
-              content.add(pw.Table(
-                border: pw.TableBorder.all(color: PdfColors.grey300),
-                columnWidths: {
-                  0: pw.FlexColumnWidth(2),
-                  1: pw.FlexColumnWidth(1.5)
-                },
-                children: [
-                  _pdfMetricRow('Total Door Opens', '${device.doorOpenCount}'),
-                ],
-              ));
-              if (device.dailyDoorData != null &&
-                  device.dailyDoorData!.isNotEmpty) {
-                content.add(pw.SizedBox(height: 6));
-                content.add(pw.Table(
-                  border: pw.TableBorder.all(color: PdfColors.grey300),
-                  children: [
-                    pw.TableRow(
-                      decoration: pw.BoxDecoration(color: PdfColors.grey200),
-                      children: [
-                        _buildPdfTableHeader('Date'),
-                        _buildPdfTableHeader('Open Count'),
-                      ],
-                    ),
-                    ...device.dailyDoorData!.take(31).map((d) => pw.TableRow(
-                          children: [
-                            _buildPdfTableCell('${d['date'] ?? ''}'),
-                            _buildPdfTableCell('${d['open_count'] ?? 0}'),
-                          ],
-                        )),
-                  ],
-                ));
-              }
-              content.add(pw.SizedBox(height: 12));
-
-              // Energy Consumption Section
-              content.add(pw.Text('Energy Consumption', style: sectionStyle));
-              content.add(pw.SizedBox(height: 6));
-              content.add(pw.Table(
-                border: pw.TableBorder.all(color: PdfColors.grey300),
-                columnWidths: {
-                  0: pw.FlexColumnWidth(2),
-                  1: pw.FlexColumnWidth(1.5)
-                },
-                children: [
-                  _pdfMetricRow('Avg Total Power',
-                      '${device.powerConsumption.toStringAsFixed(2)} kW'),
-                ],
-              ));
-              if (device.dailyPowerData != null &&
-                  device.dailyPowerData!.isNotEmpty) {
-                content.add(pw.SizedBox(height: 6));
-                content.add(pw.Table(
-                  border: pw.TableBorder.all(color: PdfColors.grey300),
-                  children: [
-                    pw.TableRow(
-                      decoration: pw.BoxDecoration(color: PdfColors.grey200),
-                      children: [
-                        _buildPdfTableHeader('Date'),
-                        _buildPdfTableHeader('Phase 1'),
-                        _buildPdfTableHeader('Phase 2'),
-                        _buildPdfTableHeader('Phase 3'),
-                        _buildPdfTableHeader('Total (kW)'),
-                      ],
-                    ),
-                    ...device.dailyPowerData!.take(31).map((d) => pw.TableRow(
-                          children: [
-                            _buildPdfTableCell('${d['date'] ?? ''}'),
-                            _buildPdfTableCell(
-                                '${(d['phase1_power'] ?? 0).toStringAsFixed(1)}'),
-                            _buildPdfTableCell(
-                                '${(d['phase2_power'] ?? 0).toStringAsFixed(1)}'),
-                            _buildPdfTableCell(
-                                '${(d['phase3_power'] ?? 0).toStringAsFixed(1)}'),
-                            _buildPdfTableCell(
-                                '${(d['total_power'] ?? 0).toStringAsFixed(1)}'),
-                          ],
-                        )),
-                  ],
-                ));
-              }
-              content.add(pw.SizedBox(height: 12));
-
-              // Compressor Uptime Section
-              content.add(pw.Text('Compressor Uptime', style: sectionStyle));
-              content.add(pw.SizedBox(height: 6));
-              content.add(pw.Table(
-                border: pw.TableBorder.all(color: PdfColors.grey300),
-                columnWidths: {
-                  0: pw.FlexColumnWidth(2),
-                  1: pw.FlexColumnWidth(1.5)
-                },
-                children: [
-                  _pdfMetricRow(
-                      'Overall Uptime', '${device.uptime.toStringAsFixed(1)}%'),
-                  _pdfMetricRow('Health Grade', device.healthGrade),
-                ],
-              ));
-              if (device.dailyUptimeData != null &&
-                  device.dailyUptimeData!.isNotEmpty) {
-                content.add(pw.SizedBox(height: 6));
-                content.add(pw.Table(
-                  border: pw.TableBorder.all(color: PdfColors.grey300),
-                  children: [
-                    pw.TableRow(
-                      decoration: pw.BoxDecoration(color: PdfColors.grey200),
-                      children: [
-                        _buildPdfTableHeader('Date'),
-                        _buildPdfTableHeader('Uptime %'),
-                        _buildPdfTableHeader('ON Count'),
-                        _buildPdfTableHeader('Total Readings'),
-                      ],
-                    ),
-                    ...device.dailyUptimeData!.take(31).map((d) => pw.TableRow(
-                          children: [
-                            _buildPdfTableCell('${d['date'] ?? ''}'),
-                            _buildPdfTableCell(
-                                '${(d['uptime_percentage'] ?? 0).toStringAsFixed(1)}%'),
-                            _buildPdfTableCell(
-                                '${d['compressor_on_count'] ?? 0}'),
-                            _buildPdfTableCell('${d['total_readings'] ?? 0}'),
-                          ],
-                        )),
-                  ],
-                ));
-              }
-              content.add(pw.SizedBox(height: 20));
-              content.add(pw.Divider());
-              content.add(pw.SizedBox(height: 12));
-            }
-          } else if (hasTempData) {
-            // Fallback to temperature-only report
-            content.add(pw.Text('Temperature Analysis', style: sectionStyle));
-            content.add(pw.SizedBox(height: 8));
-            content.add(pw.Text(
-                'Devices Analyzed: ${lastGeneratedTempReportData!.length}',
-                style: subStyle));
-            content.add(pw.SizedBox(height: 8));
-            content.add(pw.Table(
-              border: pw.TableBorder.all(color: PdfColors.grey300),
-              children: [
-                pw.TableRow(
-                  decoration: pw.BoxDecoration(color: PdfColors.grey200),
-                  children: [
-                    _buildPdfTableHeader('Device'),
-                    _buildPdfTableHeader('Avg (°C)'),
-                    _buildPdfTableHeader('Min (°C)'),
-                    _buildPdfTableHeader('Max (°C)'),
-                    _buildPdfTableHeader('Readings'),
-                  ],
-                ),
-                ...lastGeneratedTempReportData!.take(30).map((d) => pw.TableRow(
-                      children: [
-                        _buildPdfTableCell(d.deviceName),
-                        _buildPdfTableCell(
-                            '${d.avgTemperature.toStringAsFixed(1)}'),
-                        _buildPdfTableCell(
-                            '${d.minTemperature.toStringAsFixed(1)}'),
-                        _buildPdfTableCell(
-                            '${d.maxTemperature.toStringAsFixed(1)}'),
-                        _buildPdfTableCell('${d.totalReadings}'),
-                      ],
-                    )),
-              ],
-            ));
-          } else {
-            content.add(pw.Center(
-              child: pw.Text(
-                  'No report data available. Please generate a report first.',
-                  style: pw.TextStyle(fontSize: 14, color: PdfColors.grey600)),
-            ));
-          }
-
-          return content;
-        },
-      ),
-    );
-    return pdf;
-  }
-
-  pw.TableRow _pdfMetricRow(String label, String value) {
-    return pw.TableRow(
-      children: [
-        pw.Container(
-          padding: pw.EdgeInsets.all(6),
-          child: pw.Text(label,
-              style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
-        ),
-        pw.Container(
-          padding: pw.EdgeInsets.all(6),
-          child: pw.Text(value, style: pw.TextStyle(fontSize: 9)),
-        ),
-      ],
-    );
-  }
-
-  // ============================================================================
-  // ALERTS REPORT PDF
-  // ============================================================================
-
-  pw.Document _buildAlertsReportPDF() {
-    final pdf = pw.Document();
-    final now = DateTime.now();
-    final dateFormat = DateFormat('MMMM dd, yyyy');
-    final data = lastGeneratedAlertsReportData;
-
-    final startDate = lastGeneratedAlertsReportStartDate ?? 'N/A';
-    final endDate = lastGeneratedAlertsReportEndDate ?? 'N/A';
-    final period = lastGeneratedAlertsReportPeriod ?? 'N/A';
-
-    pdf.addPage(
-      pw.MultiPage(
-        pageFormat: PdfPageFormat.a4,
-        margin: pw.EdgeInsets.all(32),
-        header: (context) => pw.Container(
-          padding: pw.EdgeInsets.only(bottom: 12),
-          decoration: pw.BoxDecoration(
-            border: pw.Border(
-                bottom: pw.BorderSide(width: 2, color: PdfColors.orange800)),
-          ),
-          child: pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-            children: [
-              pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Text('Artic Sentinel',
-                      style: pw.TextStyle(
-                          fontSize: 20,
-                          fontWeight: pw.FontWeight.bold,
-                          color: PdfColors.orange800)),
-                  pw.SizedBox(height: 4),
-                  pw.Text('Alerts Summary Report',
-                      style:
-                          pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
-                ],
-              ),
-              pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.end,
-                children: [
-                  pw.Text('Generated: ${dateFormat.format(now)}',
-                      style: pw.TextStyle(fontSize: 9)),
-                  pw.Text('Period: $startDate to $endDate',
-                      style: pw.TextStyle(fontSize: 9)),
-                  pw.Text('Range: $period',
-                      style:
-                          pw.TextStyle(fontSize: 9, color: PdfColors.grey600)),
-                ],
-              ),
-            ],
-          ),
-        ),
-        footer: (context) => pw.Container(
-          alignment: pw.Alignment.centerRight,
-          margin: pw.EdgeInsets.only(top: 8),
-          child: pw.Text('Page ${context.pageNumber} of ${context.pagesCount}',
-              style: pw.TextStyle(fontSize: 8, color: PdfColors.grey500)),
-        ),
-        build: (context) {
-          List<pw.Widget> content = [];
-
-          if (data == null) {
-            content.add(pw.Center(
-              child: pw.Text(
-                  'No alerts data available. Please generate the report first.',
-                  style: pw.TextStyle(fontSize: 14, color: PdfColors.grey600)),
-            ));
-            return content;
-          }
-
-          final stats = data.overallStats;
-
-          // Summary Statistics
-          content.add(pw.Text('Summary Statistics',
-              style: pw.TextStyle(
-                  fontSize: 14,
-                  fontWeight: pw.FontWeight.bold,
-                  color: PdfColors.orange900)));
-          content.add(pw.SizedBox(height: 8));
-          content.add(pw.Table(
-            border: pw.TableBorder.all(color: PdfColors.grey300),
-            columnWidths: {
-              0: pw.FlexColumnWidth(2.5),
-              1: pw.FlexColumnWidth(1.5)
-            },
-            children: [
-              pw.TableRow(
-                decoration: pw.BoxDecoration(color: PdfColors.orange50),
-                children: [
-                  _buildPdfTableHeader('Metric'),
-                  _buildPdfTableHeader('Value'),
-                ],
-              ),
-              _pdfMetricRow('Total Alerts', '${stats['total_alerts'] ?? 0}'),
-              _pdfMetricRow('Active Alerts', '${stats['active_alerts'] ?? 0}'),
-              _pdfMetricRow(
-                  'Resolved Alerts', '${stats['resolved_alerts'] ?? 0}'),
-              _pdfMetricRow('Acknowledged Alerts',
-                  '${stats['acknowledged_alerts'] ?? 0}'),
-              _pdfMetricRow(
-                  'Critical Count', '${stats['critical_count'] ?? 0}'),
-              _pdfMetricRow('High Count', '${stats['high_count'] ?? 0}'),
-              _pdfMetricRow('Avg Resolution Time',
-                  '${(stats['avg_resolution_time_minutes'] ?? 0).toStringAsFixed(1)} min'),
-              _pdfMetricRow(
-                  'Affected Devices', '${stats['affected_devices'] ?? 0}'),
-            ],
-          ));
-          content.add(pw.SizedBox(height: 16));
-
-          // Alerts by Severity
-          if (data.alertsBySeverity.isNotEmpty) {
-            content.add(pw.Text('Alerts by Severity',
-                style: pw.TextStyle(
-                    fontSize: 14,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.orange900)));
-            content.add(pw.SizedBox(height: 8));
-            content.add(pw.Table(
-              border: pw.TableBorder.all(color: PdfColors.grey300),
-              children: [
-                pw.TableRow(
-                  decoration: pw.BoxDecoration(color: PdfColors.orange50),
-                  children: [
-                    _buildPdfTableHeader('Severity'),
-                    _buildPdfTableHeader('Count'),
-                    _buildPdfTableHeader('Resolved'),
-                    _buildPdfTableHeader('Active'),
-                    _buildPdfTableHeader('Avg Resolution (min)'),
-                  ],
-                ),
-                ...data.alertsBySeverity.map((s) => pw.TableRow(
-                      children: [
-                        _buildPdfTableCell('${s['severity'] ?? ''}'),
-                        _buildPdfTableCell('${s['count'] ?? 0}'),
-                        _buildPdfTableCell('${s['resolved_count'] ?? 0}'),
-                        _buildPdfTableCell('${s['active_count'] ?? 0}'),
-                        _buildPdfTableCell(
-                            '${(s['avg_resolution_time_minutes'] ?? 0).toStringAsFixed(1)}'),
-                      ],
-                    )),
-              ],
-            ));
-            content.add(pw.SizedBox(height: 16));
-          }
-
-          // Alerts by Device
-          if (data.alertsByDevice.isNotEmpty) {
-            content.add(pw.Text('Alerts by Device',
-                style: pw.TextStyle(
-                    fontSize: 14,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.orange900)));
-            content.add(pw.SizedBox(height: 8));
-            content.add(pw.Table(
-              border: pw.TableBorder.all(color: PdfColors.grey300),
-              children: [
-                pw.TableRow(
-                  decoration: pw.BoxDecoration(color: PdfColors.orange50),
-                  children: [
-                    _buildPdfTableHeader('Device'),
-                    _buildPdfTableHeader('Total'),
-                    _buildPdfTableHeader('Critical'),
-                    _buildPdfTableHeader('High'),
-                    _buildPdfTableHeader('Active'),
-                  ],
-                ),
-                ...data.alertsByDevice.take(20).map((d) => pw.TableRow(
-                      children: [
-                        _buildPdfTableCell(
-                            '${d['device_name'] ?? d['device_id'] ?? ''}'),
-                        _buildPdfTableCell('${d['total_alerts'] ?? 0}'),
-                        _buildPdfTableCell('${d['critical_alerts'] ?? 0}'),
-                        _buildPdfTableCell('${d['high_alerts'] ?? 0}'),
-                        _buildPdfTableCell('${d['active_alerts'] ?? 0}'),
-                      ],
-                    )),
-              ],
-            ));
-            content.add(pw.SizedBox(height: 16));
-          }
-
-          // Daily Trend
-          if (data.dailyTrend.isNotEmpty) {
-            content.add(pw.Text('Daily Alert Trend',
-                style: pw.TextStyle(
-                    fontSize: 14,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.orange900)));
-            content.add(pw.SizedBox(height: 8));
-            content.add(pw.Table(
-              border: pw.TableBorder.all(color: PdfColors.grey300),
-              children: [
-                pw.TableRow(
-                  decoration: pw.BoxDecoration(color: PdfColors.orange50),
-                  children: [
-                    _buildPdfTableHeader('Date'),
-                    _buildPdfTableHeader('Total'),
-                    _buildPdfTableHeader('Critical'),
-                    _buildPdfTableHeader('High'),
-                    _buildPdfTableHeader('Resolved'),
-                  ],
-                ),
-                ...data.dailyTrend.take(31).map((d) => pw.TableRow(
-                      children: [
-                        _buildPdfTableCell('${d['date'] ?? ''}'),
-                        _buildPdfTableCell('${d['total_alerts'] ?? 0}'),
-                        _buildPdfTableCell('${d['critical_alerts'] ?? 0}'),
-                        _buildPdfTableCell('${d['high_alerts'] ?? 0}'),
-                        _buildPdfTableCell('${d['resolved_alerts'] ?? 0}'),
-                      ],
-                    )),
-              ],
-            ));
-            content.add(pw.SizedBox(height: 16));
-          }
-
-          // Recent Active Alerts
-          if (data.recentActiveAlerts.isNotEmpty) {
-            content.add(pw.Text('Recent Active Alerts',
-                style: pw.TextStyle(
-                    fontSize: 14,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.orange900)));
-            content.add(pw.SizedBox(height: 8));
-            content.add(pw.Table(
-              border: pw.TableBorder.all(color: PdfColors.grey300),
-              children: [
-                pw.TableRow(
-                  decoration: pw.BoxDecoration(color: PdfColors.orange50),
-                  children: [
-                    _buildPdfTableHeader('Alert Type'),
-                    _buildPdfTableHeader('Severity'),
-                    _buildPdfTableHeader('Triggered At'),
-                    _buildPdfTableHeader('Status'),
-                  ],
-                ),
-                ...data.recentActiveAlerts.take(10).map((a) => pw.TableRow(
-                      children: [
-                        _buildPdfTableCell('${a['alert_type'] ?? ''}'),
-                        _buildPdfTableCell('${a['severity'] ?? ''}'),
-                        _buildPdfTableCell(
-                            '${a['triggered_at'] ?? a['created_at'] ?? ''}'),
-                        _buildPdfTableCell('${a['status'] ?? ''}'),
-                      ],
-                    )),
-              ],
-            ));
-          }
-
-          return content;
-        },
-      ),
-    );
-    return pdf;
-  }
-
-  // ============================================================================
-  // MAINTENANCE REPORT PDF
-  // ============================================================================
-
-  pw.Document _buildMaintenanceReportPDF() {
-    final pdf = pw.Document();
-    final now = DateTime.now();
-    final dateFormat = DateFormat('MMMM dd, yyyy');
-    final data = lastGeneratedMaintenanceReportData;
-
-    final startDate = lastGeneratedMaintenanceReportStartDate ?? 'N/A';
-    final endDate = lastGeneratedMaintenanceReportEndDate ?? 'N/A';
-    final period = lastGeneratedMaintenanceReportPeriod ?? 'N/A';
-
-    pdf.addPage(
-      pw.MultiPage(
-        pageFormat: PdfPageFormat.a4,
-        margin: pw.EdgeInsets.all(32),
-        header: (context) => pw.Container(
-          padding: pw.EdgeInsets.only(bottom: 12),
-          decoration: pw.BoxDecoration(
-            border: pw.Border(
-                bottom: pw.BorderSide(width: 2, color: PdfColors.purple800)),
-          ),
-          child: pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-            children: [
-              pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Text('Artic Sentinel',
-                      style: pw.TextStyle(
-                          fontSize: 20,
-                          fontWeight: pw.FontWeight.bold,
-                          color: PdfColors.purple800)),
-                  pw.SizedBox(height: 4),
-                  pw.Text('Maintenance Report',
-                      style:
-                          pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
-                ],
-              ),
-              pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.end,
-                children: [
-                  pw.Text('Generated: ${dateFormat.format(now)}',
-                      style: pw.TextStyle(fontSize: 9)),
-                  pw.Text('Period: $startDate to $endDate',
-                      style: pw.TextStyle(fontSize: 9)),
-                  pw.Text('Range: $period',
-                      style:
-                          pw.TextStyle(fontSize: 9, color: PdfColors.grey600)),
-                ],
-              ),
-            ],
-          ),
-        ),
-        footer: (context) => pw.Container(
-          alignment: pw.Alignment.centerRight,
-          margin: pw.EdgeInsets.only(top: 8),
-          child: pw.Text('Page ${context.pageNumber} of ${context.pagesCount}',
-              style: pw.TextStyle(fontSize: 8, color: PdfColors.grey500)),
-        ),
-        build: (context) {
-          List<pw.Widget> content = [];
-
-          if (data == null) {
-            content.add(pw.Center(
-              child: pw.Text(
-                  'No maintenance data available. Please generate the report first.',
-                  style: pw.TextStyle(fontSize: 14, color: PdfColors.grey600)),
-            ));
-            return content;
-          }
-
-          final stats = data.overallStats;
-
-          // Summary Statistics
-          content.add(pw.Text('Summary Statistics',
-              style: pw.TextStyle(
-                  fontSize: 14,
-                  fontWeight: pw.FontWeight.bold,
-                  color: PdfColors.purple900)));
-          content.add(pw.SizedBox(height: 8));
-          content.add(pw.Table(
-            border: pw.TableBorder.all(color: PdfColors.grey300),
-            columnWidths: {
-              0: pw.FlexColumnWidth(2.5),
-              1: pw.FlexColumnWidth(1.5)
-            },
-            children: [
-              pw.TableRow(
-                decoration: pw.BoxDecoration(color: PdfColors.purple50),
-                children: [
-                  _buildPdfTableHeader('Metric'),
-                  _buildPdfTableHeader('Value'),
-                ],
-              ),
-              _pdfMetricRow(
-                  'Total Maintenance', '${stats['total_maintenance'] ?? 0}'),
-              _pdfMetricRow('Completed', '${stats['completed_count'] ?? 0}'),
-              _pdfMetricRow(
-                  'In Progress', '${stats['in_progress_count'] ?? 0}'),
-              _pdfMetricRow('Scheduled', '${stats['scheduled_count'] ?? 0}'),
-              _pdfMetricRow('Overdue', '${stats['overdue_count'] ?? 0}'),
-              _pdfMetricRow('Cancelled', '${stats['cancelled_count'] ?? 0}'),
-              _pdfMetricRow(
-                  'Completion Rate', '${stats['completion_rate'] ?? 0}%'),
-              _pdfMetricRow(
-                  'Avg Duration', '${stats['avg_duration_hours'] ?? 0} hrs'),
-              _pdfMetricRow('Total Cost', '\$${stats['total_cost'] ?? 0}'),
-              _pdfMetricRow(
-                  'Devices Serviced', '${stats['devices_serviced'] ?? 0}'),
-            ],
-          ));
-          content.add(pw.SizedBox(height: 16));
-
-          // Maintenance by Type
-          if (data.maintenanceByType.isNotEmpty) {
-            content.add(pw.Text('Maintenance by Type',
-                style: pw.TextStyle(
-                    fontSize: 14,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.purple900)));
-            content.add(pw.SizedBox(height: 8));
-            content.add(pw.Table(
-              border: pw.TableBorder.all(color: PdfColors.grey300),
-              children: [
-                pw.TableRow(
-                  decoration: pw.BoxDecoration(color: PdfColors.purple50),
-                  children: [
-                    _buildPdfTableHeader('Type'),
-                    _buildPdfTableHeader('Category'),
-                    _buildPdfTableHeader('Count'),
-                    _buildPdfTableHeader('Completed'),
-                    _buildPdfTableHeader('Overdue'),
-                  ],
-                ),
-                ...data.maintenanceByType.map((t) => pw.TableRow(
-                      children: [
-                        _buildPdfTableCell('${t['maintenance_type'] ?? ''}'),
-                        _buildPdfTableCell('${t['category'] ?? ''}'),
-                        _buildPdfTableCell('${t['count'] ?? 0}'),
-                        _buildPdfTableCell('${t['completed'] ?? 0}'),
-                        _buildPdfTableCell('${t['overdue'] ?? 0}'),
-                      ],
-                    )),
-              ],
-            ));
-            content.add(pw.SizedBox(height: 16));
-          }
-
-          // Maintenance by Device
-          if (data.maintenanceByDevice.isNotEmpty) {
-            content.add(pw.Text('Maintenance by Device',
-                style: pw.TextStyle(
-                    fontSize: 14,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.purple900)));
-            content.add(pw.SizedBox(height: 8));
-            content.add(pw.Table(
-              border: pw.TableBorder.all(color: PdfColors.grey300),
-              children: [
-                pw.TableRow(
-                  decoration: pw.BoxDecoration(color: PdfColors.purple50),
-                  children: [
-                    _buildPdfTableHeader('Device'),
-                    _buildPdfTableHeader('Count'),
-                    _buildPdfTableHeader('Completed'),
-                    _buildPdfTableHeader('Overdue'),
-                    _buildPdfTableHeader('Avg Cost'),
-                  ],
-                ),
-                ...data.maintenanceByDevice.take(20).map((d) => pw.TableRow(
-                      children: [
-                        _buildPdfTableCell('${d['device_name'] ?? ''}'),
-                        _buildPdfTableCell('${d['maintenance_count'] ?? 0}'),
-                        _buildPdfTableCell('${d['completed_count'] ?? 0}'),
-                        _buildPdfTableCell('${d['overdue_count'] ?? 0}'),
-                        _buildPdfTableCell('\$${d['avg_cost'] ?? 0}'),
-                      ],
-                    )),
-              ],
-            ));
-            content.add(pw.SizedBox(height: 16));
-          }
-
-          // Maintenance by Priority
-          if (data.maintenanceByPriority.isNotEmpty) {
-            content.add(pw.Text('Maintenance by Priority',
-                style: pw.TextStyle(
-                    fontSize: 14,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.purple900)));
-            content.add(pw.SizedBox(height: 8));
-            content.add(pw.Table(
-              border: pw.TableBorder.all(color: PdfColors.grey300),
-              children: [
-                pw.TableRow(
-                  decoration: pw.BoxDecoration(color: PdfColors.purple50),
-                  children: [
-                    _buildPdfTableHeader('Priority'),
-                    _buildPdfTableHeader('Count'),
-                    _buildPdfTableHeader('Completed'),
-                    _buildPdfTableHeader('Avg Duration (hrs)'),
-                  ],
-                ),
-                ...data.maintenanceByPriority.map((p) => pw.TableRow(
-                      children: [
-                        _buildPdfTableCell('${p['priority'] ?? ''}'),
-                        _buildPdfTableCell('${p['count'] ?? 0}'),
-                        _buildPdfTableCell('${p['completed'] ?? 0}'),
-                        _buildPdfTableCell('${p['avg_duration'] ?? 0}'),
-                      ],
-                    )),
-              ],
-            ));
-            content.add(pw.SizedBox(height: 16));
-          }
-
-          // Upcoming Maintenance
-          if (data.upcomingMaintenance.isNotEmpty) {
-            content.add(pw.Text('Upcoming Scheduled Maintenance',
-                style: pw.TextStyle(
-                    fontSize: 14,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.purple900)));
-            content.add(pw.SizedBox(height: 8));
-            content.add(pw.Table(
-              border: pw.TableBorder.all(color: PdfColors.grey300),
-              children: [
-                pw.TableRow(
-                  decoration: pw.BoxDecoration(color: PdfColors.purple50),
-                  children: [
-                    _buildPdfTableHeader('Device'),
-                    _buildPdfTableHeader('Type'),
-                    _buildPdfTableHeader('Scheduled Date'),
-                    _buildPdfTableHeader('Priority'),
-                  ],
-                ),
-                ...data.upcomingMaintenance.take(10).map((m) => pw.TableRow(
-                      children: [
-                        _buildPdfTableCell('${m['device_name'] ?? ''}'),
-                        _buildPdfTableCell('${m['maintenance_type'] ?? ''}'),
-                        _buildPdfTableCell('${m['scheduled_date'] ?? ''}'),
-                        _buildPdfTableCell('${m['priority'] ?? ''}'),
-                      ],
-                    )),
-              ],
-            ));
-            content.add(pw.SizedBox(height: 16));
-          }
-
-          // Overdue Maintenance
-          if (data.overdueMaintenance.isNotEmpty) {
-            content.add(pw.Text('Overdue Maintenance',
-                style: pw.TextStyle(
-                    fontSize: 14,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.red900)));
-            content.add(pw.SizedBox(height: 8));
-            content.add(pw.Table(
-              border: pw.TableBorder.all(color: PdfColors.grey300),
-              children: [
-                pw.TableRow(
-                  decoration: pw.BoxDecoration(color: PdfColors.red50),
-                  children: [
-                    _buildPdfTableHeader('Device'),
-                    _buildPdfTableHeader('Type'),
-                    _buildPdfTableHeader('Scheduled Date'),
-                    _buildPdfTableHeader('Priority'),
-                    _buildPdfTableHeader('Days Overdue'),
-                  ],
-                ),
-                ...data.overdueMaintenance.take(10).map((m) => pw.TableRow(
-                      children: [
-                        _buildPdfTableCell('${m['device_name'] ?? ''}'),
-                        _buildPdfTableCell('${m['maintenance_type'] ?? ''}'),
-                        _buildPdfTableCell('${m['scheduled_date'] ?? ''}'),
-                        _buildPdfTableCell('${m['priority'] ?? ''}'),
-                        _buildPdfTableCell('${m['days_overdue'] ?? ''}'),
-                      ],
-                    )),
-              ],
-            ));
-            content.add(pw.SizedBox(height: 16));
-          }
-
-          // Recent Completed
-          if (data.recentCompleted.isNotEmpty) {
-            content.add(pw.Text('Recently Completed Maintenance',
-                style: pw.TextStyle(
-                    fontSize: 14,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.purple900)));
-            content.add(pw.SizedBox(height: 8));
-            content.add(pw.Table(
-              border: pw.TableBorder.all(color: PdfColors.grey300),
-              children: [
-                pw.TableRow(
-                  decoration: pw.BoxDecoration(color: PdfColors.purple50),
-                  children: [
-                    _buildPdfTableHeader('Device'),
-                    _buildPdfTableHeader('Type'),
-                    _buildPdfTableHeader('Priority'),
-                    _buildPdfTableHeader('Outcome'),
-                    _buildPdfTableHeader('Cost'),
-                  ],
-                ),
-                ...data.recentCompleted.take(10).map((m) => pw.TableRow(
-                      children: [
-                        _buildPdfTableCell('${m['device_name'] ?? ''}'),
-                        _buildPdfTableCell('${m['maintenance_type'] ?? ''}'),
-                        _buildPdfTableCell('${m['priority'] ?? ''}'),
-                        _buildPdfTableCell('${m['outcome'] ?? ''}'),
-                        _buildPdfTableCell('\$${m['actual_cost'] ?? 'N/A'}'),
-                      ],
-                    )),
-              ],
-            ));
-          }
-
-          return content;
-        },
-      ),
-    );
-    return pdf;
+    return {
+      'report_type': type,
+      'report_name': type == 'ice_production' ||
+              (type == 'device_performance' &&
+                  lastGeneratedReportKind == 'ice_production')
+          ? 'Ice production report'
+          : _formatReportType(type),
+      'business_id': widget.companyId,
+      'start_date': start,
+      'end_date': end,
+      'generated_by': Constants.myDisplayname,
+      'include_charts': _includeReportCharts,
+      'include_raw_data': _includeReportSourceData,
+      'report_data': data
+    };
   }
 
   void _showDownloadDialog(String reportName,
@@ -8269,7 +7258,8 @@ class _ReportsState extends State<Reports> {
                         child: LinearProgressIndicator(
                           value: progress,
                           minHeight: 10,
-                          backgroundColor: Tone.bg(Colors.grey).withValues(alpha: 0.2),
+                          backgroundColor:
+                              Tone.bg(Colors.grey).withValues(alpha: 0.2),
                           valueColor: AlwaysStoppedAnimation<Color>(
                             isCompleted
                                 ? Tone.fg(Colors.green)
@@ -8312,7 +7302,7 @@ class _ReportsState extends State<Reports> {
                               ),
                               SizedBox(height: 4),
                               Text(
-                                '2.4 MB • PDF Document',
+                                'PDF document • Recorded data',
                                 style: GoogleFonts.inter(
                                   fontSize: 11,
                                   color: Tone.fg(Colors.black54),
@@ -8444,7 +7434,8 @@ class _ReportsState extends State<Reports> {
                                           SnackBar(
                                             content: Text(
                                                 'Could not open file: ${result.message}'),
-                                            backgroundColor: Tone.bg(Colors.orange),
+                                            backgroundColor:
+                                                Tone.bg(Colors.orange),
                                           ),
                                         );
                                       }
@@ -8563,7 +7554,8 @@ class _ReportsState extends State<Reports> {
                                 "Generate, analyze, and export comprehensive system reports",
                                 style: GoogleFonts.inter(
                                   fontSize: isMobile ? 14 : 16,
-                                  color: Tone.fg(Colors.white).withValues(alpha: 0.85),
+                                  color: Tone.fg(Colors.white)
+                                      .withValues(alpha: 0.85),
                                   fontWeight: FontWeight.w400,
                                   height: 1.5,
                                 ),
@@ -8577,10 +7569,12 @@ class _ReportsState extends State<Reports> {
                             padding: EdgeInsets.symmetric(
                                 horizontal: 16, vertical: 10),
                             decoration: BoxDecoration(
-                              color: Tone.bg(Colors.white).withValues(alpha: 0.15),
+                              color:
+                                  Tone.bg(Colors.white).withValues(alpha: 0.15),
                               borderRadius: BorderRadius.circular(12),
                               border: Border.all(
-                                color: Tone.bg(Colors.white).withValues(alpha: 0.2),
+                                color: Tone.bg(Colors.white)
+                                    .withValues(alpha: 0.2),
                               ),
                             ),
                             child: Row(
@@ -8697,7 +7691,10 @@ class _ReportsState extends State<Reports> {
                           _buildModernStatCard(
                             icon: CupertinoIcons.doc_text_fill,
                             iconColor: Tone.fg(Color(0xFF3B82F6)),
-                            bgGradient: [Tone.auto(Color(0xFF3B82F6)), Tone.auto(Color(0xFF2563EB))],
+                            bgGradient: [
+                              Tone.auto(Color(0xFF3B82F6)),
+                              Tone.auto(Color(0xFF2563EB))
+                            ],
                             value: '${generatedReports.length}',
                             label: 'Reports Generated',
                             onTap: _showGeneratedReportsDialog,
@@ -8706,7 +7703,10 @@ class _ReportsState extends State<Reports> {
                           _buildModernStatCard(
                             icon: CupertinoIcons.arrow_down_circle_fill,
                             iconColor: Tone.fg(Color(0xFF10B981)),
-                            bgGradient: [Tone.auto(Color(0xFF10B981)), Tone.auto(Color(0xFF059669))],
+                            bgGradient: [
+                              Tone.auto(Color(0xFF10B981)),
+                              Tone.auto(Color(0xFF059669))
+                            ],
                             value: '${downloadedReports.length}',
                             label: 'Total Downloads',
                             onTap: _showDownloadsDialog,
@@ -8715,7 +7715,10 @@ class _ReportsState extends State<Reports> {
                           _buildModernStatCard(
                             icon: CupertinoIcons.clock_fill,
                             iconColor: Tone.fg(Color(0xFF8B5CF6)),
-                            bgGradient: [Tone.auto(Color(0xFF8B5CF6)), Tone.auto(Color(0xFF7C3AED))],
+                            bgGradient: [
+                              Tone.auto(Color(0xFF8B5CF6)),
+                              Tone.auto(Color(0xFF7C3AED))
+                            ],
                             value: '${scheduledReports.length}',
                             label: 'Scheduled',
                             onTap: _showScheduledReportsDialog,
@@ -8811,32 +7814,44 @@ class _ReportsState extends State<Reports> {
                   ),
                   SizedBox(height: 20),
 
-                  // Modern Report Type Cards
-                  GridView.builder(
-                    shrinkWrap: true,
-                    physics: NeverScrollableScrollPhysics(),
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount:
-                          isMobile ? 1 : (screenWidth > 1200 ? 3 : 2),
-                      crossAxisSpacing: 16,
-                      mainAxisSpacing: 16,
-                      childAspectRatio: isMobile ? 2.8 : 2.2,
+                  // Report type cards, grouped (Operations, Equipment)
+                  for (final group in groupedReportTypes) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10, top: 4),
+                      child: Text(group.$1,
+                          style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: .4,
+                              color: Tone.fg(Colors.black54))),
                     ),
-                    itemCount: reportTypes.length,
-                    itemBuilder: (context, index) {
-                      final reportType = reportTypes[index];
-                      final isGeneratingThis =
-                          isGenerating && selectedReportType == reportType.id;
+                    GridView.builder(
+                      shrinkWrap: true,
+                      physics: NeverScrollableScrollPhysics(),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount:
+                            isMobile ? 1 : (screenWidth > 1200 ? 3 : 2),
+                        crossAxisSpacing: 16,
+                        mainAxisSpacing: 16,
+                        childAspectRatio: isMobile ? 2.8 : 2.2,
+                      ),
+                      itemCount: group.$2.length,
+                      itemBuilder: (context, index) {
+                        final reportType = group.$2[index];
+                        final isGeneratingThis =
+                            isGenerating && selectedReportType == reportType.id;
 
-                      return _buildModernReportTypeCard(
-                        reportType: reportType,
-                        isGenerating: isGeneratingThis,
-                        onTap: isGenerating
-                            ? null
-                            : () => _generateReport(reportType),
-                      );
-                    },
-                  ),
+                        return _buildModernReportTypeCard(
+                          reportType: reportType,
+                          isGenerating: isGeneratingThis,
+                          onTap: isGenerating
+                              ? null
+                              : () => _generateReport(reportType),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 20),
+                  ],
                   SizedBox(height: 32),
 
                   // Recent Reports Section
@@ -8893,7 +7908,8 @@ class _ReportsState extends State<Reports> {
                       borderRadius: BorderRadius.circular(16),
                       boxShadow: [
                         BoxShadow(
-                          color: Tone.bg(Color(0xFF1E293B)).withValues(alpha: 0.08),
+                          color: Tone.bg(Color(0xFF1E293B))
+                              .withValues(alpha: 0.08),
                           blurRadius: 24,
                           offset: Offset(0, 8),
                         ),
@@ -8938,13 +7954,15 @@ class _ReportsState extends State<Reports> {
                                             Container(
                                               padding: EdgeInsets.all(20),
                                               decoration: BoxDecoration(
-                                                color: Tone.bg(Color(0xFFF1F5F9)),
+                                                color:
+                                                    Tone.bg(Color(0xFFF1F5F9)),
                                                 shape: BoxShape.circle,
                                               ),
                                               child: Icon(
                                                 FontAwesomeIcons.folderOpen,
                                                 size: 32,
-                                                color: Tone.fg(Color(0xFF94A3B8)),
+                                                color:
+                                                    Tone.fg(Color(0xFF94A3B8)),
                                               ),
                                             ),
                                             SizedBox(height: 16),
@@ -8953,7 +7971,8 @@ class _ReportsState extends State<Reports> {
                                               style: GoogleFonts.inter(
                                                 fontSize: 16,
                                                 fontWeight: FontWeight.w600,
-                                                color: Tone.fg(Color(0xFF475569)),
+                                                color:
+                                                    Tone.fg(Color(0xFF475569)),
                                               ),
                                             ),
                                             SizedBox(height: 8),
@@ -8961,7 +7980,8 @@ class _ReportsState extends State<Reports> {
                                               'Generate your first report using the options above',
                                               style: GoogleFonts.inter(
                                                 fontSize: 14,
-                                                color: Tone.fg(Color(0xFF94A3B8)),
+                                                color:
+                                                    Tone.fg(Color(0xFF94A3B8)),
                                               ),
                                               textAlign: TextAlign.center,
                                             ),
@@ -8971,121 +7991,68 @@ class _ReportsState extends State<Reports> {
                                     )
                                   : Column(
                                       children: [
-                                        // Report items
-                                        ...() {
-                                          final startIndex = currentReportPage *
-                                              reportsPerPage;
-                                          final endIndex = (startIndex +
-                                                  reportsPerPage)
-                                              .clamp(
-                                                  0, downloadedReports.length);
-                                          final paginatedReports =
-                                              downloadedReports.sublist(
-                                                  startIndex, endIndex);
-
-                                          return paginatedReports
-                                              .asMap()
-                                              .entries
-                                              .map((entry) {
-                                            final index = entry.key;
-                                            final report = entry.value;
-                                            return Column(
-                                              children: [
-                                                _buildModernReportItem(report),
-                                                if (index <
-                                                    paginatedReports.length - 1)
-                                                  Divider(
-                                                      height: 1,
-                                                      color: Tone.bg(Color(0xFFE2E8F0))),
-                                              ],
-                                            );
-                                          }).toList();
-                                        }(),
-
-                                        // Pagination controls
-                                        if (downloadedReports.length >
-                                            reportsPerPage) ...[
+                                        // Saved reports grouped by type
+                                        for (final group in groupSavedReports(
+                                            downloadedReports)) ...[
                                           Container(
-                                            padding: EdgeInsets.all(16),
-                                            decoration: BoxDecoration(
-                                              color: Tone.bg(Color(0xFFF8FAFC)),
-                                              border: Border(
-                                                top: BorderSide(
-                                                    color: Tone.bg(Color(0xFFE2E8F0))),
+                                            key: ValueKey(
+                                                'report-history-group-${group.id}'),
+                                            width: double.infinity,
+                                            padding: const EdgeInsets.fromLTRB(
+                                                20, 14, 20, 8),
+                                            color: Tone.bg(Color(0xFFF8FAFC)),
+                                            child: Row(children: [
+                                              Expanded(
+                                                child: Text(group.title,
+                                                    style: GoogleFonts.inter(
+                                                        fontSize: 14,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                        color: Tone.fg(Color(
+                                                            0xFF1E293B)))),
+                                              ),
+                                              Text(
+                                                  '${group.reports.length} ${group.reports.length == 1 ? 'report' : 'reports'}',
+                                                  style: GoogleFonts.inter(
+                                                      fontSize: 12,
+                                                      color: Tone.fg(
+                                                          Color(0xFF64748B)))),
+                                            ]),
+                                          ),
+                                          for (final entry
+                                              in (_expandedHistoryGroups
+                                                          .contains(group.id)
+                                                      ? group.reports
+                                                      : group.reports
+                                                          .take(_historyPreview)
+                                                          .toList())
+                                                  .asMap()
+                                                  .entries) ...[
+                                            if (entry.key > 0)
+                                              Divider(
+                                                  height: 1,
+                                                  color: Tone.bg(
+                                                      Color(0xFFE2E8F0))),
+                                            _buildModernReportItem(entry.value),
+                                          ],
+                                          if (group.reports.length >
+                                              _historyPreview)
+                                            Align(
+                                              alignment: Alignment.centerLeft,
+                                              child: TextButton(
+                                                onPressed: () => setState(() =>
+                                                    _expandedHistoryGroups
+                                                            .contains(group.id)
+                                                        ? _expandedHistoryGroups
+                                                            .remove(group.id)
+                                                        : _expandedHistoryGroups
+                                                            .add(group.id)),
+                                                child: Text(_expandedHistoryGroups
+                                                        .contains(group.id)
+                                                    ? 'Show fewer'
+                                                    : 'Show all ${group.reports.length}'),
                                               ),
                                             ),
-                                            child: Row(
-                                              mainAxisAlignment:
-                                                  MainAxisAlignment
-                                                      .spaceBetween,
-                                              children: [
-                                                Text(
-                                                  'Showing ${currentReportPage * reportsPerPage + 1}-${((currentReportPage + 1) * reportsPerPage).clamp(0, downloadedReports.length)} of ${downloadedReports.length}',
-                                                  style: GoogleFonts.inter(
-                                                    fontSize: 13,
-                                                    color: Tone.fg(Color(0xFF64748B)),
-                                                  ),
-                                                ),
-                                                Row(
-                                                  children: [
-                                                    _buildPaginationButton(
-                                                      icon: Icons
-                                                          .chevron_left_rounded,
-                                                      enabled:
-                                                          currentReportPage > 0,
-                                                      onTap: () {
-                                                        setState(() {
-                                                          currentReportPage--;
-                                                        });
-                                                      },
-                                                    ),
-                                                    SizedBox(width: 8),
-                                                    Container(
-                                                      padding:
-                                                          EdgeInsets.symmetric(
-                                                              horizontal: 12,
-                                                              vertical: 6),
-                                                      decoration: BoxDecoration(
-                                                        color: Tone.bg(Color(0xFF3B82F6))
-                                                            .withValues(
-                                                                alpha: 0.1),
-                                                        borderRadius:
-                                                            BorderRadius
-                                                                .circular(6),
-                                                      ),
-                                                      child: Text(
-                                                        '${currentReportPage + 1} / ${(downloadedReports.length / reportsPerPage).ceil()}',
-                                                        style:
-                                                            GoogleFonts.inter(
-                                                          fontSize: 13,
-                                                          fontWeight:
-                                                              FontWeight.w600,
-                                                          color:
-                                                              Tone.fg(Color(0xFF3B82F6)),
-                                                        ),
-                                                      ),
-                                                    ),
-                                                    SizedBox(width: 8),
-                                                    _buildPaginationButton(
-                                                      icon: Icons
-                                                          .chevron_right_rounded,
-                                                      enabled:
-                                                          (currentReportPage +
-                                                                      1) *
-                                                                  reportsPerPage <
-                                                              downloadedReports
-                                                                  .length,
-                                                      onTap: () {
-                                                        setState(() {
-                                                          currentReportPage++;
-                                                        });
-                                                      },
-                                                    ),
-                                                  ],
-                                                ),
-                                              ],
-                                            ),
-                                          ),
                                         ],
                                       ],
                                     ),
@@ -9102,9 +8069,11 @@ class _ReportsState extends State<Reports> {
   }
 
   Widget _buildPhoneReports(BuildContext context) {
-    final start =
-        (currentReportPage * reportsPerPage).clamp(0, downloadedReports.length);
-    final end = (start + reportsPerPage).clamp(0, downloadedReports.length);
+    final visibleReports = downloadedReports
+        .where((r) => '${r['report_name']} ${r['report_type']}'
+            .toLowerCase()
+            .contains(_reportSearch.toLowerCase()))
+        .toList();
     return ColoredBox(
       color: GasPalette.page,
       child: SingleChildScrollView(
@@ -9128,89 +8097,89 @@ class _ReportsState extends State<Reports> {
           ),
           const SizedBox(height: 16),
           GPanel(
-            padding: const EdgeInsets.all(8),
-            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Expanded(
-                  child: _phoneReportLibraryRow(
-                      context,
-                      'Generated',
-                      '${generatedReports.length}',
-                      _showGeneratedReportsDialog)),
-              Expanded(
-                  child: _phoneReportLibraryRow(
-                      context,
-                      'Downloads',
-                      _reportHistoryFailed || isLoadingReports
-                          ? '—'
-                          : '${downloadedReports.length}',
-                      _showDownloadsDialog)),
-              Expanded(
-                  child: _phoneReportLibraryRow(
-                      context,
-                      'Scheduled',
-                      '${scheduledReports.length}',
-                      _showScheduledReportsDialog)),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Make every reading useful',
+                  style: gasTitle(context).copyWith(fontSize: 21)),
+              const SizedBox(height: 8),
+              Text(
+                  'Compare trends, investigate alerts and share a clear PDF with your team.',
+                  style: gasBody(context)),
+              const SizedBox(height: 12),
+              Wrap(spacing: 8, runSpacing: 6, children: [
+                Chip(label: const Text('Trend graphs')),
+                Chip(label: const Text('Detailed records')),
+                Chip(label: const Text('Print & share')),
+              ]),
             ]),
           ),
           const SizedBox(height: 20),
           Text('New report',
               style: gasTitle(context)
                   .copyWith(fontSize: 14, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 10),
-          GPanel(
-              padding: EdgeInsets.zero,
-              child: Material(
-                type: MaterialType.transparency,
-                child: Column(children: [
-                  for (final entry in reportTypes.asMap().entries) ...[
-                    if (entry.key > 0)
-                      Divider(height: 1, color: GasPalette.border),
-                    InkWell(
-                      key: ValueKey('configure-report-${entry.value.id}'),
-                      onTap: isGenerating
-                          ? null
-                          : () => _generateReport(entry.value),
-                      borderRadius: BorderRadius.circular(14),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 12),
-                        child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.only(top: 2),
-                                child: Icon(entry.value.icon,
-                                    size: 18, color: GasPalette.ink2),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                  child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                    Text(entry.value.name,
-                                        style: gasTitle(context).copyWith(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w600)),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                        isGenerating &&
-                                                selectedReportType ==
-                                                    entry.value.id
-                                            ? 'Generating…'
-                                            : entry.value.description,
-                                        style: gasSmall(context).copyWith(
-                                            height: 1.4, fontSize: 11.5)),
-                                  ])),
-                              const SizedBox(width: 8),
-                              Icon(Icons.chevron_right_rounded,
-                                  size: 20, color: GasPalette.ink2),
-                            ]),
+          for (final group in groupedReportTypes) ...[
+            const SizedBox(height: 10),
+            Text(group.$1.toUpperCase(),
+                style: gasSmall(context).copyWith(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: .6)),
+            const SizedBox(height: 6),
+            GPanel(
+                padding: EdgeInsets.zero,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Column(children: [
+                    for (final entry in group.$2.asMap().entries) ...[
+                      if (entry.key > 0)
+                        Divider(height: 1, color: GasPalette.border),
+                      InkWell(
+                        key: ValueKey('configure-report-${entry.value.id}'),
+                        onTap: isGenerating
+                            ? null
+                            : () => _generateReport(entry.value),
+                        borderRadius: BorderRadius.circular(14),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 12),
+                          child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Icon(entry.value.icon,
+                                      size: 18, color: GasPalette.ink2),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                    child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                      Text(entry.value.name,
+                                          style: gasTitle(context).copyWith(
+                                              fontSize: 15,
+                                              fontWeight: FontWeight.w600)),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                          isGenerating &&
+                                                  selectedReportType ==
+                                                      entry.value.id
+                                              ? 'Generating…'
+                                              : entry.value.description,
+                                          style: gasSmall(context).copyWith(
+                                              height: 1.4, fontSize: 13)),
+                                    ])),
+                                const SizedBox(width: 8),
+                                Icon(Icons.chevron_right_rounded,
+                                    size: 20, color: GasPalette.ink2),
+                              ]),
+                        ),
                       ),
-                    ),
-                  ],
-                ]),
-              )),
+                    ],
+                  ]),
+                )),
+          ],
           const SizedBox(height: 12),
           Row(children: [
             Expanded(
@@ -9221,6 +8190,15 @@ class _ReportsState extends State<Reports> {
                 onPressed: _showDownloadsDialog, child: const Text('View all')),
           ]),
           const SizedBox(height: 8),
+          TextField(
+            decoration: mobileInputDecoration(context,
+                const InputDecoration(labelText: 'Search report history')),
+            onChanged: (value) => setState(() {
+              _reportSearch = value;
+              currentReportPage = 0;
+            }),
+          ),
+          const SizedBox(height: 12),
           if (isLoadingReports)
             GPanel(
                 child: Column(children: [
@@ -9230,7 +8208,7 @@ class _ReportsState extends State<Reports> {
             ]))
           else if (_reportHistoryFailed)
             GPanel(child: _buildReportHistoryError())
-          else if (downloadedReports.isEmpty)
+          else if (visibleReports.isEmpty)
             const GPanel(
                 child: AppEmptyState(
               kind: AppEmptyStateKind.records,
@@ -9240,39 +8218,49 @@ class _ReportsState extends State<Reports> {
                   'Create a report above to explore your device readings and activity.',
             ))
           else ...[
-            GPanel(
-                padding: EdgeInsets.zero,
-                child: Column(children: [
-                  for (final entry in downloadedReports
-                      .sublist(start, end)
-                      .asMap()
-                      .entries) ...[
-                    if (entry.key > 0)
-                      Divider(height: 1, color: GasPalette.border),
-                    _phoneRecentReportRow(context, entry.value),
-                  ],
-                ])),
-            if (downloadedReports.length > reportsPerPage) ...[
-              Text('Showing ${start + 1}–$end of ${downloadedReports.length}',
-                  style: gasSmall(context), textAlign: TextAlign.center),
-              const SizedBox(height: 8),
-              Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                IconButton(
-                    tooltip: 'Previous page',
-                    onPressed: currentReportPage > 0
-                        ? () => setState(() => currentReportPage--)
-                        : null,
-                    icon: const Icon(Icons.chevron_left)),
-                Text(
-                    '${currentReportPage + 1} / ${(downloadedReports.length / reportsPerPage).ceil()}',
-                    style: gasBody(context)),
-                IconButton(
-                    tooltip: 'Next page',
-                    onPressed: end < downloadedReports.length
-                        ? () => setState(() => currentReportPage++)
-                        : null,
-                    icon: const Icon(Icons.chevron_right)),
-              ]),
+            for (final group in groupSavedReports(visibleReports)) ...[
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6, left: 2),
+                child: Row(children: [
+                  Expanded(
+                      child: Text(group.title,
+                          style: gasTitle(context).copyWith(
+                              fontSize: 13, fontWeight: FontWeight.w600))),
+                  Text(
+                      '${group.reports.length} ${group.reports.length == 1 ? 'report' : 'reports'}',
+                      style: gasSmall(context)),
+                ]),
+              ),
+              Builder(builder: (context) {
+                final all = _reportSearch.isNotEmpty ||
+                    _expandedHistoryGroups.contains(group.id);
+                final rows = all
+                    ? group.reports
+                    : group.reports.take(_historyPreview).toList();
+                return GPanel(
+                    key: ValueKey('report-history-group-${group.id}'),
+                    padding: EdgeInsets.zero,
+                    child: Column(children: [
+                      for (final entry in rows.asMap().entries) ...[
+                        if (entry.key > 0)
+                          Divider(height: 1, color: GasPalette.border),
+                        _phoneRecentReportRow(context, entry.value),
+                      ],
+                      if (_reportSearch.isEmpty &&
+                          group.reports.length > _historyPreview) ...[
+                        Divider(height: 1, color: GasPalette.border),
+                        TextButton(
+                          onPressed: () => setState(() => all
+                              ? _expandedHistoryGroups.remove(group.id)
+                              : _expandedHistoryGroups.add(group.id)),
+                          child: Text(all
+                              ? 'Show fewer'
+                              : 'Show all ${group.reports.length}'),
+                        ),
+                      ],
+                    ]));
+              }),
+              const SizedBox(height: 14),
             ],
           ],
           const SizedBox(height: 24),
@@ -9523,6 +8511,11 @@ class _ReportsState extends State<Reports> {
         'color': Tone.auto(Color(0xFF3B82F6)),
         'bgColor': Tone.auto(Color(0xFFEFF6FF)),
       },
+      'ice_production': {
+        'icon': FontAwesomeIcons.snowflake,
+        'color': Tone.auto(Color(0xFF138575)),
+        'bgColor': Tone.auto(Color(0xFFE8F7F4)),
+      },
       'temperature_analysis': {
         'icon': FontAwesomeIcons.temperatureHalf,
         'color': Tone.auto(Color(0xFFEF4444)),
@@ -9674,7 +8667,8 @@ class _ReportsState extends State<Reports> {
           child: Container(
             padding: EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color: (color ?? Tone.auto(Color(0xFF64748B))).withValues(alpha: 0.1),
+              color: (color ?? Tone.auto(Color(0xFF64748B)))
+                  .withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Icon(
@@ -9701,15 +8695,21 @@ class _ReportsState extends State<Reports> {
         child: Container(
           padding: EdgeInsets.all(6),
           decoration: BoxDecoration(
-            color: enabled ? Tone.bg(Color(0xFFF1F5F9)) : Tone.bg(Color(0xFFF8FAFC)),
+            color: enabled
+                ? Tone.bg(Color(0xFFF1F5F9))
+                : Tone.bg(Color(0xFFF8FAFC)),
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
-              color: enabled ? Tone.bg(Color(0xFFE2E8F0)) : Tone.bg(Color(0xFFF1F5F9)),
+              color: enabled
+                  ? Tone.bg(Color(0xFFE2E8F0))
+                  : Tone.bg(Color(0xFFF1F5F9)),
             ),
           ),
           child: Icon(
             icon,
-            color: enabled ? Tone.fg(Color(0xFF475569)) : Tone.fg(Color(0xFFCBD5E1)),
+            color: enabled
+                ? Tone.fg(Color(0xFF475569))
+                : Tone.fg(Color(0xFFCBD5E1)),
             size: 20,
           ),
         ),
@@ -9932,23 +8932,15 @@ class _ReportsState extends State<Reports> {
         loadingDialogShown = false;
       }
 
-      // Set the appropriate report data based on type and show preview dialog
-      final reportType = reportData['report_type'];
-
-      switch (reportType) {
-        case 'temperature_analysis':
-          await _viewTemperatureReport(reportData);
-          break;
-        case 'alerts_summary':
-          await _viewAlertsReport(reportData);
-          break;
-        case 'maintenance_report':
-          await _viewMaintenanceReport(reportData);
-          break;
-        default:
-          // Show basic report details dialog for unknown/unimplemented types
-          await _showBasicReportDetails(reportData);
+      if (reportData['report_type']?.toString() == 'gas_consumption') {
+        await _openSavedGasReport(Map<String, dynamic>.from(reportData));
+        return;
       }
+      _showPDFPreviewDialog(
+        reportData['report_name']?.toString() ?? 'Report',
+        reportData['report_type']?.toString(),
+        Map<String, dynamic>.from(reportData),
+      );
     } catch (e) {
       if (mounted) {
         // Close loading dialog if it's still open
@@ -10134,7 +9126,8 @@ class _ReportsState extends State<Reports> {
                   height: 20,
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
-                    valueColor: AlwaysStoppedAnimation<Color>(Tone.fg(Colors.white)),
+                    valueColor:
+                        AlwaysStoppedAnimation<Color>(Tone.fg(Colors.white)),
                   ),
                 ),
                 SizedBox(width: 16),
@@ -10152,30 +9145,17 @@ class _ReportsState extends State<Reports> {
 
       if (!mounted) return;
 
-      // Generate PDF based on report type
-      final reportType = reportData['report_type'];
-
-      switch (reportType) {
-        case 'temperature_analysis':
-          await _downloadTemperatureReportPDF(reportData);
-          break;
-        case 'alerts_summary':
-          await _downloadAlertsReportPDF(reportData);
-          break;
-        case 'maintenance_report':
-          await _downloadMaintenanceReportPDF(reportData);
-          break;
-        default:
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content:
-                    Text('Download not yet implemented for this report type'),
-                backgroundColor: Tone.bg(Colors.orange),
-              ),
-            );
-          }
+      if (reportData['report_type']?.toString() == 'gas_consumption') {
+        await _openSavedGasReport(Map<String, dynamic>.from(reportData));
+        return;
       }
+      _showDownloadDialog(
+        reportData['report_name']?.toString() ?? 'Report',
+        onGenerate: () => _generateAndSavePDF(
+          reportData['report_type']?.toString() ?? 'report',
+          snapshot: Map<String, dynamic>.from(reportData),
+        ),
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -10435,7 +9415,8 @@ class _ReportsState extends State<Reports> {
           SizedBox(height: 8 * zoomLevel),
           Container(
             decoration: BoxDecoration(
-              border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+              border: Border.all(
+                  color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
               borderRadius: BorderRadius.circular(4),
             ),
             child: Table(
@@ -10447,12 +9428,13 @@ class _ReportsState extends State<Reports> {
                 4: FlexColumnWidth(1),
               },
               border: TableBorder.symmetric(
-                inside: BorderSide(color: Tone.bg(Colors.grey).withValues(alpha: 0.2)),
+                inside: BorderSide(
+                    color: Tone.bg(Colors.grey).withValues(alpha: 0.2)),
               ),
               children: [
                 TableRow(
-                  decoration:
-                      BoxDecoration(color: Tone.bg(Colors.grey).withValues(alpha: 0.1)),
+                  decoration: BoxDecoration(
+                      color: Tone.bg(Colors.grey).withValues(alpha: 0.1)),
                   children: [
                     _buildTableHeader('Device Name', zoomLevel),
                     _buildTableHeader('Avg (°C)', zoomLevel),
@@ -10518,7 +9500,8 @@ class _ReportsState extends State<Reports> {
             decoration: BoxDecoration(
               color: Tone.bg(Colors.blue).withValues(alpha: 0.05),
               borderRadius: BorderRadius.circular(4),
-              border: Border.all(color: Tone.bg(Colors.blue).withValues(alpha: 0.2)),
+              border: Border.all(
+                  color: Tone.bg(Colors.blue).withValues(alpha: 0.2)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -10590,7 +9573,8 @@ class _ReportsState extends State<Reports> {
               margin: EdgeInsets.only(bottom: 16 * zoomLevel),
               padding: EdgeInsets.all(12 * zoomLevel),
               decoration: BoxDecoration(
-                border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+                border: Border.all(
+                    color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Column(
@@ -10753,8 +9737,8 @@ class _ReportsState extends State<Reports> {
                     height: 180 * zoomLevel,
                     padding: EdgeInsets.all(12 * zoomLevel),
                     decoration: BoxDecoration(
-                      border:
-                          Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+                      border: Border.all(
+                          color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: LineChart(
@@ -10826,8 +9810,8 @@ class _ReportsState extends State<Reports> {
                   // Daily statistics table
                   Container(
                     decoration: BoxDecoration(
-                      border:
-                          Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+                      border: Border.all(
+                          color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: Table(
@@ -10839,11 +9823,13 @@ class _ReportsState extends State<Reports> {
                       },
                       border: TableBorder.symmetric(
                           inside: BorderSide(
-                              color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
+                              color:
+                                  Tone.bg(Colors.grey).withValues(alpha: 0.2))),
                       children: [
                         TableRow(
                           decoration: BoxDecoration(
-                              color: Tone.bg(Colors.grey).withValues(alpha: 0.1)),
+                              color:
+                                  Tone.bg(Colors.grey).withValues(alpha: 0.1)),
                           children: [
                             _buildTableHeader('Date', zoomLevel),
                             _buildTableHeader('Avg (°C)', zoomLevel),
@@ -10926,7 +9912,8 @@ class _ReportsState extends State<Reports> {
                             color: Tone.bg(Colors.blue).withValues(alpha: 0.05),
                             borderRadius: BorderRadius.circular(8),
                             border: Border.all(
-                                color: Tone.bg(Colors.blue).withValues(alpha: 0.2)),
+                                color: Tone.bg(Colors.blue)
+                                    .withValues(alpha: 0.2)),
                           ),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -10975,7 +9962,8 @@ class _ReportsState extends State<Reports> {
                           padding: EdgeInsets.all(12 * zoomLevel),
                           decoration: BoxDecoration(
                             border: Border.all(
-                                color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+                                color: Tone.bg(Colors.grey)
+                                    .withValues(alpha: 0.3)),
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Column(
@@ -11002,8 +9990,8 @@ class _ReportsState extends State<Reports> {
                                         Tone.auto(Colors.blue), zoomLevel),
                                     _buildDistributionBar('-18 to -15°C', 0.8,
                                         Tone.auto(Colors.orange), zoomLevel),
-                                    _buildDistributionBar(
-                                        '> -15°C', 0.4, Tone.auto(Colors.red), zoomLevel),
+                                    _buildDistributionBar('> -15°C', 0.4,
+                                        Tone.auto(Colors.red), zoomLevel),
                                   ],
                                 ),
                               ),
@@ -11060,7 +10048,9 @@ class _ReportsState extends State<Reports> {
 
             Color severityColor = violationPercentage > 20
                 ? Tone.auto(Colors.red)
-                : (violationPercentage > 10 ? Tone.auto(Colors.orange) : Tone.auto(Colors.green));
+                : (violationPercentage > 10
+                    ? Tone.auto(Colors.orange)
+                    : Tone.auto(Colors.green));
 
             return Container(
               margin: EdgeInsets.only(bottom: 16 * zoomLevel),
@@ -11152,7 +10142,8 @@ class _ReportsState extends State<Reports> {
                       child: Row(
                         children: [
                           Icon(Icons.info_outline,
-                              size: 12 * zoomLevel, color: Tone.fg(Colors.orange[700])),
+                              size: 12 * zoomLevel,
+                              color: Tone.fg(Colors.orange[700])),
                           SizedBox(width: 6 * zoomLevel),
                           Expanded(
                             child: Text(
@@ -11211,15 +10202,16 @@ class _ReportsState extends State<Reports> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceAround,
               children: [
+                _buildRangeLegend('Ultra Cold', '< -25°C',
+                    Tone.auto(Colors.blue[900]), zoomLevel),
+                _buildRangeLegend('Optimal', '-25 to -18°C',
+                    Tone.auto(Colors.green), zoomLevel),
+                _buildRangeLegend('Acceptable', '-18 to -15°C',
+                    Tone.auto(Colors.blue), zoomLevel),
+                _buildRangeLegend('Warning', '-15 to -10°C',
+                    Tone.auto(Colors.orange), zoomLevel),
                 _buildRangeLegend(
-                    'Ultra Cold', '< -25°C', Tone.auto(Colors.blue[900]), zoomLevel),
-                _buildRangeLegend(
-                    'Optimal', '-25 to -18°C', Tone.auto(Colors.green), zoomLevel),
-                _buildRangeLegend(
-                    'Acceptable', '-18 to -15°C', Tone.auto(Colors.blue), zoomLevel),
-                _buildRangeLegend(
-                    'Warning', '-15 to -10°C', Tone.auto(Colors.orange), zoomLevel),
-                _buildRangeLegend('Critical', '> -10°C', Tone.auto(Colors.red), zoomLevel),
+                    'Critical', '> -10°C', Tone.auto(Colors.red), zoomLevel),
               ],
             ),
           ),
@@ -11266,17 +10258,19 @@ class _ReportsState extends State<Reports> {
                     height: 40 * zoomLevel,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(4),
-                      border:
-                          Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+                      border: Border.all(
+                          color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
                     ),
                     child: Row(
                       children: [
                         if (ultraCold > 0)
-                          _buildRangeSegment(ultraCold, Tone.auto(Colors.blue[900])),
+                          _buildRangeSegment(
+                              ultraCold, Tone.auto(Colors.blue[900])),
                         if (optimal > 0)
                           _buildRangeSegment(optimal, Tone.auto(Colors.green)),
                         if (acceptable > 0)
-                          _buildRangeSegment(acceptable, Tone.auto(Colors.blue)),
+                          _buildRangeSegment(
+                              acceptable, Tone.auto(Colors.blue)),
                         if (warning > 0)
                           _buildRangeSegment(warning, Tone.auto(Colors.orange)),
                         if (critical > 0)
@@ -11290,8 +10284,8 @@ class _ReportsState extends State<Reports> {
                   // Percentage breakdown table
                   Container(
                     decoration: BoxDecoration(
-                      border:
-                          Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+                      border: Border.all(
+                          color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: Table(
@@ -11302,11 +10296,13 @@ class _ReportsState extends State<Reports> {
                       },
                       border: TableBorder.symmetric(
                           inside: BorderSide(
-                              color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
+                              color:
+                                  Tone.bg(Colors.grey).withValues(alpha: 0.2))),
                       children: [
                         TableRow(
                           decoration: BoxDecoration(
-                              color: Tone.bg(Colors.grey).withValues(alpha: 0.1)),
+                              color:
+                                  Tone.bg(Colors.grey).withValues(alpha: 0.1)),
                           children: [
                             _buildTableHeader('Range', zoomLevel),
                             _buildTableHeader('Percentage', zoomLevel),
@@ -11358,7 +10354,8 @@ class _ReportsState extends State<Reports> {
           // Comprehensive statistics table for all devices
           Container(
             decoration: BoxDecoration(
-              border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+              border: Border.all(
+                  color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Table(
@@ -11371,8 +10368,8 @@ class _ReportsState extends State<Reports> {
                 5: FlexColumnWidth(1),
               },
               border: TableBorder.symmetric(
-                  inside:
-                      BorderSide(color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
+                  inside: BorderSide(
+                      color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
               children: [
                 TableRow(
                   decoration: BoxDecoration(
@@ -11431,7 +10428,8 @@ class _ReportsState extends State<Reports> {
               decoration: BoxDecoration(
                 color: Tone.bg(Colors.blue).withValues(alpha: 0.05),
                 borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: Tone.bg(Colors.blue).withValues(alpha: 0.2)),
+                border: Border.all(
+                    color: Tone.bg(Colors.blue).withValues(alpha: 0.2)),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -11534,7 +10532,8 @@ class _ReportsState extends State<Reports> {
               decoration: BoxDecoration(
                 color: Tone.bg(Colors.green).withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Tone.bg(Colors.green).withValues(alpha: 0.3)),
+                border: Border.all(
+                    color: Tone.bg(Colors.green).withValues(alpha: 0.3)),
               ),
               child: Row(
                 children: [
@@ -11545,7 +10544,8 @@ class _ReportsState extends State<Reports> {
                     child: Text(
                       'All devices are operating within normal parameters. No immediate action required.',
                       style: GoogleFonts.inter(
-                          fontSize: 10 * zoomLevel, color: Tone.fg(Colors.green[900])),
+                          fontSize: 10 * zoomLevel,
+                          color: Tone.fg(Colors.green[900])),
                     ),
                   ),
                 ],
@@ -11614,7 +10614,8 @@ class _ReportsState extends State<Reports> {
                     Text(
                       'Recommendation: ${rec['recommendation']}',
                       style: GoogleFonts.inter(
-                          fontSize: 8 * zoomLevel, color: Tone.fg(Colors.black87)),
+                          fontSize: 8 * zoomLevel,
+                          color: Tone.fg(Colors.black87)),
                     ),
                   ],
                 ),
@@ -11637,7 +10638,8 @@ class _ReportsState extends State<Reports> {
             decoration: BoxDecoration(
               color: Tone.bg(Colors.blue).withValues(alpha: 0.05),
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: Tone.bg(Colors.blue).withValues(alpha: 0.2)),
+              border: Border.all(
+                  color: Tone.bg(Colors.blue).withValues(alpha: 0.2)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -11679,7 +10681,8 @@ class _ReportsState extends State<Reports> {
                   child: Text(
                     'For additional support or questions about this report, please contact your system administrator.',
                     style: GoogleFonts.inter(
-                        fontSize: 8 * zoomLevel, color: Tone.fg(Colors.black87)),
+                        fontSize: 8 * zoomLevel,
+                        color: Tone.fg(Colors.black87)),
                   ),
                 ),
               ],
@@ -11817,8 +10820,8 @@ class _ReportsState extends State<Reports> {
         ),
         Text(
           range,
-          style:
-              GoogleFonts.inter(fontSize: 6 * zoomLevel, color: Tone.fg(Colors.black54)),
+          style: GoogleFonts.inter(
+              fontSize: 6 * zoomLevel, color: Tone.fg(Colors.black54)),
         ),
       ],
     );
@@ -11833,7 +10836,9 @@ class _ReportsState extends State<Reports> {
           child: Text(
             '${percentage.toStringAsFixed(1)}%',
             style: GoogleFonts.inter(
-                fontSize: 6, color: Tone.fg(Colors.white), fontWeight: FontWeight.bold),
+                fontSize: 6,
+                color: Tone.fg(Colors.white),
+                fontWeight: FontWeight.bold),
           ),
         ),
       ),
@@ -11964,16 +10969,20 @@ class _ReportsState extends State<Reports> {
             decoration: BoxDecoration(
               color: Tone.bg(Color(0xFFF5A623)).withValues(alpha: 0.05),
               borderRadius: BorderRadius.circular(8),
-              border:
-                  Border.all(color: Tone.bg(Color(0xFFF5A623)).withValues(alpha: 0.2)),
+              border: Border.all(
+                  color: Tone.bg(Color(0xFFF5A623)).withValues(alpha: 0.2)),
             ),
             child: Column(
               children: [
                 Row(
                   children: [
                     Expanded(
-                      child: _buildAlertMetric('Total Alerts', '$totalAlerts',
-                          Icons.notifications, Tone.auto(Color(0xFFF5A623)), zoomLevel),
+                      child: _buildAlertMetric(
+                          'Total Alerts',
+                          '$totalAlerts',
+                          Icons.notifications,
+                          Tone.auto(Color(0xFFF5A623)),
+                          zoomLevel),
                     ),
                     SizedBox(width: 8 * zoomLevel),
                     Expanded(
@@ -11986,8 +10995,12 @@ class _ReportsState extends State<Reports> {
                 Row(
                   children: [
                     Expanded(
-                      child: _buildAlertMetric('Resolved', '$resolvedAlerts',
-                          Icons.check_circle, Tone.auto(Colors.green), zoomLevel),
+                      child: _buildAlertMetric(
+                          'Resolved',
+                          '$resolvedAlerts',
+                          Icons.check_circle,
+                          Tone.auto(Colors.green),
+                          zoomLevel),
                     ),
                     SizedBox(width: 8 * zoomLevel),
                     Expanded(
@@ -12015,8 +11028,8 @@ class _ReportsState extends State<Reports> {
                   decoration: BoxDecoration(
                     color: Tone.bg(Colors.red).withValues(alpha: 0.05),
                     borderRadius: BorderRadius.circular(8),
-                    border:
-                        Border.all(color: Tone.bg(Colors.red).withValues(alpha: 0.3)),
+                    border: Border.all(
+                        color: Tone.bg(Colors.red).withValues(alpha: 0.3)),
                   ),
                   child: Column(
                     children: [
@@ -12033,7 +11046,8 @@ class _ReportsState extends State<Reports> {
                       Text(
                         'Critical Alerts',
                         style: GoogleFonts.inter(
-                            fontSize: 8 * zoomLevel, color: Tone.fg(Colors.black54)),
+                            fontSize: 8 * zoomLevel,
+                            color: Tone.fg(Colors.black54)),
                       ),
                     ],
                   ),
@@ -12046,8 +11060,8 @@ class _ReportsState extends State<Reports> {
                   decoration: BoxDecoration(
                     color: Tone.bg(Colors.orange).withValues(alpha: 0.05),
                     borderRadius: BorderRadius.circular(8),
-                    border:
-                        Border.all(color: Tone.bg(Colors.orange).withValues(alpha: 0.3)),
+                    border: Border.all(
+                        color: Tone.bg(Colors.orange).withValues(alpha: 0.3)),
                   ),
                   child: Column(
                     children: [
@@ -12064,7 +11078,8 @@ class _ReportsState extends State<Reports> {
                       Text(
                         'High Priority',
                         style: GoogleFonts.inter(
-                            fontSize: 8 * zoomLevel, color: Tone.fg(Colors.black54)),
+                            fontSize: 8 * zoomLevel,
+                            color: Tone.fg(Colors.black54)),
                       ),
                     ],
                   ),
@@ -12077,8 +11092,8 @@ class _ReportsState extends State<Reports> {
                   decoration: BoxDecoration(
                     color: Tone.bg(Colors.blue).withValues(alpha: 0.05),
                     borderRadius: BorderRadius.circular(8),
-                    border:
-                        Border.all(color: Tone.bg(Colors.blue).withValues(alpha: 0.3)),
+                    border: Border.all(
+                        color: Tone.bg(Colors.blue).withValues(alpha: 0.3)),
                   ),
                   child: Column(
                     children: [
@@ -12095,7 +11110,8 @@ class _ReportsState extends State<Reports> {
                       Text(
                         'Avg Response Time',
                         style: GoogleFonts.inter(
-                            fontSize: 7 * zoomLevel, color: Tone.fg(Colors.black54)),
+                            fontSize: 7 * zoomLevel,
+                            color: Tone.fg(Colors.black54)),
                         textAlign: TextAlign.center,
                       ),
                     ],
@@ -12125,8 +11141,8 @@ class _ReportsState extends State<Reports> {
                   child: Container(
                     padding: EdgeInsets.all(12 * zoomLevel),
                     decoration: BoxDecoration(
-                      border:
-                          Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+                      border: Border.all(
+                          color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Column(
@@ -12137,8 +11153,12 @@ class _ReportsState extends State<Reports> {
                           children: [
                             _buildStatusIndicator('Active', activeAlerts,
                                 totalAlerts, Tone.auto(Colors.red), zoomLevel),
-                            _buildStatusIndicator('Resolved', resolvedAlerts,
-                                totalAlerts, Tone.auto(Colors.green), zoomLevel),
+                            _buildStatusIndicator(
+                                'Resolved',
+                                resolvedAlerts,
+                                totalAlerts,
+                                Tone.auto(Colors.green),
+                                zoomLevel),
                           ],
                         ),
                       ],
@@ -12154,8 +11174,8 @@ class _ReportsState extends State<Reports> {
                     decoration: BoxDecoration(
                       color: Tone.bg(Colors.blue).withValues(alpha: 0.05),
                       borderRadius: BorderRadius.circular(8),
-                      border:
-                          Border.all(color: Tone.bg(Colors.blue).withValues(alpha: 0.2)),
+                      border: Border.all(
+                          color: Tone.bg(Colors.blue).withValues(alpha: 0.2)),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -12354,7 +11374,8 @@ class _ReportsState extends State<Reports> {
                   Text(
                     '${count > 0 ? ((resolvedCount / count) * 100).toStringAsFixed(1) : "0"}% Resolved',
                     style: GoogleFonts.inter(
-                        fontSize: 7 * zoomLevel, color: Tone.fg(Colors.black54)),
+                        fontSize: 7 * zoomLevel,
+                        color: Tone.fg(Colors.black54)),
                   ),
                 ],
               ),
@@ -12393,7 +11414,8 @@ class _ReportsState extends State<Reports> {
           SizedBox(height: 16 * zoomLevel),
           Container(
             decoration: BoxDecoration(
-              border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+              border: Border.all(
+                  color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Table(
@@ -12405,8 +11427,8 @@ class _ReportsState extends State<Reports> {
                 4: FlexColumnWidth(1),
               },
               border: TableBorder.symmetric(
-                  inside:
-                      BorderSide(color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
+                  inside: BorderSide(
+                      color: Tone.bg(Colors.grey).withValues(alpha: 0.2))),
               children: [
                 TableRow(
                   decoration: BoxDecoration(
@@ -12473,7 +11495,8 @@ class _ReportsState extends State<Reports> {
                           ),
                           child: Text('${device['critical_alerts'] ?? 0}',
                               style: GoogleFonts.inter(
-                                  fontSize: 7 * zoomLevel, color: Tone.fg(Colors.red)),
+                                  fontSize: 7 * zoomLevel,
+                                  color: Tone.fg(Colors.red)),
                               textAlign: TextAlign.center),
                         ),
                       ),
@@ -12484,7 +11507,8 @@ class _ReportsState extends State<Reports> {
                               horizontal: 4 * zoomLevel,
                               vertical: 2 * zoomLevel),
                           decoration: BoxDecoration(
-                            color: Tone.bg(Colors.orange).withValues(alpha: 0.1),
+                            color:
+                                Tone.bg(Colors.orange).withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(4),
                           ),
                           child: Text('${device['high_alerts'] ?? 0}',
@@ -12506,7 +11530,8 @@ class _ReportsState extends State<Reports> {
                           ),
                           child: Text('${device['active_alerts'] ?? 0}',
                               style: GoogleFonts.inter(
-                                  fontSize: 7 * zoomLevel, color: Tone.fg(Colors.blue)),
+                                  fontSize: 7 * zoomLevel,
+                                  color: Tone.fg(Colors.blue)),
                               textAlign: TextAlign.center),
                         ),
                       ),
@@ -12556,7 +11581,8 @@ class _ReportsState extends State<Reports> {
               height: 180 * zoomLevel,
               padding: EdgeInsets.all(12 * zoomLevel),
               decoration: BoxDecoration(
-                border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+                border: Border.all(
+                    color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: LineChart(
@@ -12610,7 +11636,8 @@ class _ReportsState extends State<Reports> {
                       dotData: FlDotData(show: true),
                       belowBarData: BarAreaData(
                           show: true,
-                          color: Tone.auto(Color(0xFFF5A623)).withValues(alpha: 0.1)),
+                          color: Tone.auto(Color(0xFFF5A623))
+                              .withValues(alpha: 0.1)),
                     ),
                   ],
                 ),
@@ -12633,7 +11660,8 @@ class _ReportsState extends State<Reports> {
               height: 150 * zoomLevel,
               padding: EdgeInsets.all(12 * zoomLevel),
               decoration: BoxDecoration(
-                border: Border.all(color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
+                border: Border.all(
+                    color: Tone.bg(Colors.grey).withValues(alpha: 0.3)),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: BarChart(
@@ -12724,7 +11752,8 @@ class _ReportsState extends State<Reports> {
               decoration: BoxDecoration(
                 color: Tone.bg(Colors.green).withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Tone.bg(Colors.green).withValues(alpha: 0.3)),
+                border: Border.all(
+                    color: Tone.bg(Colors.green).withValues(alpha: 0.3)),
               ),
               child: Row(
                 children: [
@@ -12735,7 +11764,8 @@ class _ReportsState extends State<Reports> {
                     child: Text(
                       'No active alerts! All alerts have been resolved.',
                       style: GoogleFonts.inter(
-                          fontSize: 11 * zoomLevel, color: Tone.fg(Colors.green[900])),
+                          fontSize: 11 * zoomLevel,
+                          color: Tone.fg(Colors.green[900])),
                     ),
                   ),
                 ],
@@ -12806,7 +11836,8 @@ class _ReportsState extends State<Reports> {
                         Text(
                           createdAt.split('T')[0],
                           style: GoogleFonts.inter(
-                              fontSize: 7 * zoomLevel, color: Tone.fg(Colors.black54)),
+                              fontSize: 7 * zoomLevel,
+                              color: Tone.fg(Colors.black54)),
                         ),
                       ],
                     ),
@@ -12814,18 +11845,21 @@ class _ReportsState extends State<Reports> {
                     Text(
                       message,
                       style: GoogleFonts.inter(
-                          fontSize: 8 * zoomLevel, color: Tone.fg(Colors.black87)),
+                          fontSize: 8 * zoomLevel,
+                          color: Tone.fg(Colors.black87)),
                     ),
                     SizedBox(height: 6 * zoomLevel),
                     Row(
                       children: [
                         Icon(Icons.devices,
-                            size: 10 * zoomLevel, color: Tone.fg(Colors.black54)),
+                            size: 10 * zoomLevel,
+                            color: Tone.fg(Colors.black54)),
                         SizedBox(width: 4 * zoomLevel),
                         Text(
                           'Device: $deviceId',
                           style: GoogleFonts.inter(
-                              fontSize: 7 * zoomLevel, color: Tone.fg(Colors.black54)),
+                              fontSize: 7 * zoomLevel,
+                              color: Tone.fg(Colors.black54)),
                         ),
                       ],
                     ),
@@ -12886,8 +11920,8 @@ class _ReportsState extends State<Reports> {
         ),
         Text(
           label,
-          style:
-              GoogleFonts.inter(fontSize: 8 * zoomLevel, color: Tone.fg(Colors.black54)),
+          style: GoogleFonts.inter(
+              fontSize: 8 * zoomLevel, color: Tone.fg(Colors.black54)),
         ),
         Text(
           '$percentage%',
@@ -13313,7 +12347,9 @@ class _ReportsState extends State<Reports> {
                       child: _buildAnalysisMetric(
                         'Variance',
                         'R ${variance.toStringAsFixed(2)}',
-                        variance > 0 ? Tone.auto(Colors.red) : Tone.auto(Colors.green),
+                        variance > 0
+                            ? Tone.auto(Colors.red)
+                            : Tone.auto(Colors.green),
                         zoomLevel,
                       ),
                     ),
@@ -13614,7 +12650,8 @@ class _ReportsState extends State<Reports> {
             )
           else
             Table(
-              border: TableBorder.all(color: Tone.bg(Colors.grey[300]), width: 1),
+              border:
+                  TableBorder.all(color: Tone.bg(Colors.grey[300]), width: 1),
               children: [
                 TableRow(
                   decoration: BoxDecoration(color: Tone.bg(Color(0xFF3498DB))),
@@ -13714,7 +12751,8 @@ class _ReportsState extends State<Reports> {
             )
           else
             Table(
-              border: TableBorder.all(color: Tone.bg(Colors.grey[300]), width: 1),
+              border:
+                  TableBorder.all(color: Tone.bg(Colors.grey[300]), width: 1),
               children: [
                 TableRow(
                   decoration: BoxDecoration(color: Tone.bg(Color(0xFFE74C3C))),

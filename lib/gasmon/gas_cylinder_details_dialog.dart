@@ -27,6 +27,7 @@ import 'gas_core.dart';
 import 'gas_cylinder_gauge.dart';
 import 'gas_demo_data.dart';
 import 'gas_report.dart';
+import '../reports/pdf_report_preview.dart';
 import 'gas_setup_card.dart';
 import 'gas_theme.dart';
 import 'gas_widgets.dart';
@@ -36,8 +37,7 @@ export 'gas_core.dart' show isGasCylinderType;
 
 class GasCylinderDetailsDialog extends StatefulWidget {
   const GasCylinderDetailsDialog(
-      {Key? key, required this.device, this.loadData})
-      : super(key: key);
+      {super.key, required this.device, this.loadData});
 
   final Device device;
   final Future<({GasDeviceData data, GasConfig config})> Function()? loadData;
@@ -94,7 +94,8 @@ class _GasCylinderDetailsDialogState extends State<GasCylinderDetailsDialog>
     try {
       final result = widget.loadData != null
           ? await widget.loadData!()
-          : await GasApi.load(deviceId: id!, demoKey: widget.device.deviceId, reader: _offline);
+          : await GasApi.load(
+              deviceId: id!, demoKey: widget.device.deviceId, reader: _offline);
       if (!mounted || request != _loadGeneration || id != widget.device.id) {
         return;
       }
@@ -128,6 +129,10 @@ class _GasCylinderDetailsDialogState extends State<GasCylinderDetailsDialog>
         config: config,
         scaleGrossKg:
             _loaded?.hasReadings == true ? _loaded!.scaleGrossKg : null,
+        rawGrossKg: _loaded?.scaleRawGrossKg,
+        readingIsFresh: _loaded?.isOffline == false,
+        refreshReading: () =>
+            GasApi.calibrationWeight(deviceId: widget.device.id!),
         onSave: _saveConfig,
       ),
     );
@@ -150,9 +155,16 @@ class _GasCylinderDetailsDialogState extends State<GasCylinderDetailsDialog>
   }
 
   List<GasReading> get _rangeReadings {
-    final cutoff = DateTime.now().subtract(Duration(days: _rangeDays));
-    return _data.readings.where((r) => r.at.isAfter(cutoff)).toList();
+    final now = DateTime.now();
+    final cutoff = DateTime(now.year, now.month, now.day)
+        .subtract(Duration(days: _rangeDays - 1));
+    return _data.readings
+        .where((r) => !r.at.isBefore(cutoff) && !r.at.isAfter(now))
+        .toList();
   }
+
+  List<DayPoint> get _rangeDaily => dailyUsageForRange(_data.readings,
+      pricePerKg: _data.pricePerKg, rangeDays: _rangeDays);
 
   @override
   Widget build(BuildContext context) {
@@ -203,7 +215,7 @@ class _GasCylinderDetailsDialogState extends State<GasCylinderDetailsDialog>
   Widget _buildEmptyPage() => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-              OfflineSnapshotBanner(client: _offline, onRetry: _load),
+          OfflineSnapshotBanner(client: _offline, onRetry: _load),
           _buildHeader(true),
           const SizedBox(height: 20),
           AppEmptyState(
@@ -377,7 +389,8 @@ class _GasCylinderDetailsDialogState extends State<GasCylinderDetailsDialog>
                               deviceId: widget.device.id!,
                               deviceName: widget.device.name,
                               readings: _loaded?.readings ?? const [],
-                    capacityKg: _config?.gasCapacityKg, tareKg: _config?.tareKg)));
+                              capacityKg: _config?.gasCapacityKg,
+                              tareKg: _config?.tareKg)));
                     },
               child: const Text('Refill history'),
             ),
@@ -469,7 +482,9 @@ class _GasCylinderDetailsDialogState extends State<GasCylinderDetailsDialog>
     final gross = _data.scaleGrossKg;
     final lastAt = _data.latest.at;
     return GSection(
-      eyebrow: _savedSnapshot || _loadError != null || _data.isOffline ? 'Last reported' : 'Right now',
+      eyebrow: _savedSnapshot || _loadError != null || _data.isOffline
+          ? 'Last reported'
+          : 'Right now',
       title: 'Readings',
       child: GTileGrid(
           minWidth:
@@ -486,7 +501,7 @@ class _GasCylinderDetailsDialogState extends State<GasCylinderDetailsDialog>
                 sub: 'tare ${_trim(_data.spec.tareKg)} kg excluded'),
             GTile(
                 label: 'Today so far',
-        value: '${today.kg.toStringAsFixed(2)} kg',
+                value: '${today.kg.toStringAsFixed(2)} kg',
                 sub: '${money(today.cost)} at ${money(_data.pricePerKg)}/kg'),
             GTile(
                 label: 'Burn rate',
@@ -494,7 +509,10 @@ class _GasCylinderDetailsDialogState extends State<GasCylinderDetailsDialog>
                 sub: '7-day rolling average'),
             GTile(
                 label: 'Projection',
-                value: _data.isOffline || _savedSnapshot || _loadError != null || projection.emptyBy == null
+                value: _data.isOffline ||
+                        _savedSnapshot ||
+                        _loadError != null ||
+                        projection.emptyBy == null
                     ? '—'
                     : DateFormat('d MMM').format(projection.emptyBy!),
                 sub: 'empty by, at current burn'),
@@ -524,12 +542,9 @@ class _GasCylinderDetailsDialogState extends State<GasCylinderDetailsDialog>
 
   Widget _buildPerformance() {
     final daily = _rangeDays == 30;
-    final points = daily
-        ? dailySeries(_rangeReadings, pricePerKg: _data.pricePerKg)
-        : weeklySeries(_rangeReadings, pricePerKg: _data.pricePerKg);
-    final summary = summarize(
-        dailySeries(_rangeReadings, pricePerKg: _data.pricePerKg),
-        rangeDays: _rangeDays);
+    final selectedDaily = _rangeDaily;
+    final points = daily ? selectedDaily : weeklyUsagePoints(selectedDaily);
+    final summary = summarize(selectedDaily, rangeDays: _rangeDays);
     final peak = daily
         ? summary.peak
         : (points.isEmpty
@@ -683,7 +698,7 @@ class _GasCylinderDetailsDialogState extends State<GasCylinderDetailsDialog>
   Widget _buildReports(double levelPct) {
     return GSection(
       eyebrow: 'Reports',
-      title: 'Export',
+      title: 'Gas report',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -702,6 +717,11 @@ class _GasCylinderDetailsDialogState extends State<GasCylinderDetailsDialog>
               ),
               OutlinedButton(
                 style: _secondaryButton(),
+                onPressed: _exporting ? null : () => _previewReport(levelPct),
+                child: const Text('Preview report'),
+              ),
+              OutlinedButton(
+                style: _secondaryButton(),
                 onPressed: _exporting
                     ? null
                     : () => _export(GasReportFormat.csv, levelPct),
@@ -711,13 +731,54 @@ class _GasCylinderDetailsDialogState extends State<GasCylinderDetailsDialog>
           ),
           const SizedBox(height: 10),
           Text(
-            'PDF summarises the selected $_rangeDays-day window; CSV contains '
-            'the full reading series.',
+            'Review consumption, trends and estimate coverage for the selected '
+            '$_rangeDays days. CSV contains the selected daily usage and cost ledger.',
             style: gasSmall(context).copyWith(fontSize: 12),
           ),
         ],
       ),
     );
+  }
+
+  GasReportInput _reportInput(double levelPct) => GasReportInput(
+        deviceName:
+            widget.device.name.isNotEmpty ? widget.device.name : 'Gas cylinder',
+        deviceId: widget.device.deviceId.isNotEmpty
+            ? widget.device.deviceId
+            : 'unknown',
+        spec: _data.spec,
+        points: _rangeDaily,
+        readings: _rangeReadings,
+        rangeDays: _rangeDays,
+        pricePerKg: _data.pricePerKg,
+        levelPct: levelPct,
+        netKg: _data.currentNetKg,
+      );
+
+  Future<void> _previewReport(double levelPct) async {
+    setState(() => _exporting = true);
+    try {
+      final input = _reportInput(levelPct);
+      final bytes = await buildGasReportPdf(input);
+      if (!mounted) return;
+      await Navigator.of(context).push(MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => PdfReportPreview(
+          bytes: bytes,
+          title: 'Gas report',
+          filename:
+              'gas-report-${input.deviceId.replaceAll(RegExp(r"[^A-Za-z0-9_-]"), "_")}-${DateFormat("yyyyMMdd").format(DateTime.now())}.pdf',
+        ),
+      ));
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not prepare the report: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
   }
 
   Future<void> _export(GasReportFormat format, double levelPct) async {
@@ -727,20 +788,7 @@ class _GasCylinderDetailsDialogState extends State<GasCylinderDetailsDialog>
       await downloadGasReport(
         context: context,
         format: format,
-        input: GasReportInput(
-          deviceName: widget.device.name.isNotEmpty
-              ? widget.device.name
-              : 'Gas cylinder',
-          deviceId: widget.device.deviceId.isNotEmpty
-              ? widget.device.deviceId
-              : 'unknown',
-          spec: _data.spec,
-          points: dailySeries(_rangeReadings, pricePerKg: _data.pricePerKg),
-          rangeDays: _rangeDays,
-          pricePerKg: _data.pricePerKg,
-          levelPct: levelPct,
-          netKg: _data.currentNetKg,
-        ),
+        input: _reportInput(levelPct),
       );
       messenger.showSnackBar(
         SnackBar(

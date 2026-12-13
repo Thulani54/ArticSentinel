@@ -85,8 +85,8 @@ void main() {
         expect(find.byType(AppEmptyState), findsWidgets);
         expect(tester.takeException(), isNull);
         if (item.$1 == 'reports') {
-          await tester.ensureVisible(find.text('Generated'));
-          await tester.tap(find.text('Generated'));
+          await tester.ensureVisible(find.text('View all'));
+          await tester.tap(find.text('View all'));
           await tester.pumpAndSettle();
           expect(find.text('Reports could not be loaded'), findsWidgets);
           expect(find.text('No reports generated yet'), findsNothing);

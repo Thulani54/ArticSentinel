@@ -9,6 +9,7 @@ import 'package:iconsax/iconsax.dart';
 import '../gasmon/gas_api.dart';
 import '../gasmon/gas_theme.dart';
 import '../gasmon/scale_setup_screen.dart';
+import '../device_setup/ice_setup_screen.dart';
 import '../models/device.dart';
 import '../products/product_catalog.dart';
 import '../widgets/device_illustration.dart';
@@ -229,6 +230,14 @@ class _DeviceSetupWizardState extends State<DeviceSetupWizard> {
     if (mounted) await _checkReading();
   }
 
+  Future<void> _connectIce() async {
+    if (_result == null || _busy) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => IceSetupScreen(device: _result!.device),
+    ));
+    if (mounted) await _checkReading();
+  }
+
   void _another() {
     for (final controller in [
       _id,
@@ -315,10 +324,12 @@ class _DeviceSetupWizardState extends State<DeviceSetupWizard> {
   }
 
   TextStyle _text(double size,
-          {FontWeight weight = FontWeight.w500,
-          Color? color}) =>
+          {FontWeight weight = FontWeight.w500, Color? color}) =>
       GoogleFonts.inter(
-          fontSize: size, height: 1.45, fontWeight: weight, color: color ?? GasPalette.ink);
+          fontSize: size,
+          height: 1.45,
+          fontWeight: weight,
+          color: color ?? GasPalette.ink);
 
   Widget _heading(String title, String explanation) =>
       Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -428,8 +439,7 @@ class _DeviceSetupWizardState extends State<DeviceSetupWizard> {
                             style: _text(12, color: GasPalette.ink2)),
                       ])),
                   const SizedBox(width: 8),
-                  Icon(Iconsax.arrow_right_3,
-                      size: 18, color: GasPalette.ink2),
+                  Icon(Iconsax.arrow_right_3, size: 18, color: GasPalette.ink2),
                 ]))),
       );
 
@@ -609,6 +619,13 @@ class _DeviceSetupWizardState extends State<DeviceSetupWizard> {
               icon: const Icon(Iconsax.bluetooth),
               label: const Text('Connect scale to Wi-Fi')),
         ],
+        if (_type == 'device3') ...[
+          const SizedBox(height: 16),
+          OutlinedButton.icon(
+              onPressed: _busy ? null : _connectIce,
+              icon: const Icon(Iconsax.code),
+              label: const Text('Prepare ice firmware')),
+        ],
         TextButton.icon(
             onPressed: _busy ? null : _checkReading,
             icon: const Icon(Iconsax.refresh, size: 18),
@@ -768,10 +785,13 @@ class _DeviceSetupWizardState extends State<DeviceSetupWizard> {
       Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-            color: error ? Tone.bg(const Color(0xFFFFF1EE)) : GasPalette.panelAlt,
+            color:
+                error ? Tone.bg(const Color(0xFFFFF1EE)) : GasPalette.panelAlt,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-                color: error ? Tone.bg(const Color(0xFFF4CCC4)) : GasPalette.border)),
+                color: error
+                    ? Tone.bg(const Color(0xFFF4CCC4))
+                    : GasPalette.border)),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             Icon(icon,

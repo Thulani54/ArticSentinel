@@ -750,6 +750,8 @@ class LatestDeviceData {
   final String? lastHarvestTime;
   // Device 3 harvest count (last 24 hours)
   final int? harvestCount;
+  final double? iceKgPerHarvest;
+  final double? estimatedIceKg;
   // Device 3 power & cost fields
   final double? powerKw;
   final double? dailyCostEstimate;
@@ -1070,6 +1072,8 @@ class LatestDeviceData {
     // Device 3 last harvest
     this.lastHarvestTime,
     this.harvestCount,
+    this.iceKgPerHarvest,
+    this.estimatedIceKg,
     // Device 3 power & cost
     this.powerKw,
     this.dailyCostEstimate,
@@ -1286,6 +1290,13 @@ class LatestDeviceData {
     this.totalBottlesToday,
   });
 
+  List<String> get missingIceTemperatureSensors => resolvedDeviceType != 'device3' ? const [] : [
+    if (hsTemp == null || !hsTemp!.isFinite) 'High side',
+    if (lsTemp == null || !lsTemp!.isFinite) 'Low side',
+    if (iceTemp == null || !iceTemp!.isFinite) 'Ice',
+    if (airTemp == null || !airTemp!.isFinite) 'Air',
+  ];
+
   // Helper method to get device type
   String get resolvedDeviceType {
     if (deviceType != null && deviceType!.isNotEmpty) return deviceType!;
@@ -1401,6 +1412,8 @@ class LatestDeviceData {
       // Device 3 last harvest
       lastHarvestTime: json['last_harvest_time'],
       harvestCount: json['harvest_count'],
+      iceKgPerHarvest: double.tryParse('${json['ice_kg_per_harvest']}'),
+      estimatedIceKg: double.tryParse('${json['estimated_ice_kg']}'),
       // Device 3 power & cost
       powerKw: json['power_kw']?.toDouble(),
       dailyCostEstimate: json['daily_cost_estimate']?.toDouble(),

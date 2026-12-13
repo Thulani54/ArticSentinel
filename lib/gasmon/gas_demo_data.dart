@@ -17,6 +17,7 @@ class GasDeviceData {
     required this.pricePerKg,
     this.live = false,
     this.scaleGrossKg,
+    this.scaleRawGrossKg,
     this.batteryPct,
     this.lowPct = kLowGasThresholdPct,
     this.warningPct = kWarningThresholdPct,
@@ -31,8 +32,11 @@ class GasDeviceData {
   /// for the generated demo series.
   final bool live;
 
-  /// Latest combined weight exactly as the scale reported it (live only).
+  /// Latest combined weight after the server applies scale calibration.
   final double? scaleGrossKg;
+
+  /// Original telemetry, retained for calibration previews without double scaling.
+  final double? scaleRawGrossKg;
   final double? batteryPct;
 
   /// Alert levels from the device's Cylinder setup.

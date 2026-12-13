@@ -1,5 +1,7 @@
-import '../widgets/app_tone.dart';
+import '../ice_output/ice_output_card.dart';
 import '../services/api_auth.dart';
+import '../ice_output/ice_output.dart';
+import '../widgets/app_tone.dart';
 import '../device_journal/bottle_scan_history.dart';
 import '../services/offline_read_client.dart';
 import '../widgets/offline_snapshot_banner.dart';
@@ -1482,6 +1484,8 @@ class Device3Summary {
   final TempStats? waterLevel;
   final TempStats? amps;
   final int totalHarvests;
+  final double? iceKgPerHarvest;
+  final double? estimatedIceKg;
   final int totalReadings;
 
   Device3Summary({
@@ -1492,6 +1496,8 @@ class Device3Summary {
     this.waterLevel,
     this.amps,
     required this.totalHarvests,
+    this.iceKgPerHarvest,
+    this.estimatedIceKg,
     required this.totalReadings,
   });
 
@@ -1514,6 +1520,8 @@ class Device3Summary {
           : null,
       amps: json['amps'] != null ? TempStats.fromJson(json['amps']) : null,
       totalHarvests: json['total_harvests'] ?? 0,
+      iceKgPerHarvest: double.tryParse('${json['ice_kg_per_harvest']}'),
+      estimatedIceKg: double.tryParse('${json['estimated_ice_kg']}'),
       totalReadings: json['total_readings'] ?? 0,
     );
   }
@@ -4902,6 +4910,8 @@ class _DevicePeformanceDashboardState extends State<DevicePeformanceDashboard> {
                 Text('$totalReadings readings | $totalHarvests harvest cycles',
                     style: GoogleFonts.inter(
                         fontSize: 14, color: Tone.fg(Colors.grey[600]))),
+                const SizedBox(height: 8),
+                Text('Estimated ice: ${iceKg(data?.iceMachineSummary.estimatedIceKg)} · current kg per harvest setting', style: gasBody(context)),
               ],
             ),
           ),
@@ -6115,6 +6125,8 @@ class _DevicePeformanceDashboardState extends State<DevicePeformanceDashboard> {
         Text('Statistics Summary', style: gasTitle(context)),
         const SizedBox(height: 4),
         Text('${summary.totalReadings} readings', style: gasBody(context)),
+        const SizedBox(height: 12),
+        IceOutputCard(harvests: summary.totalReadings == 0 ? null : summary.totalHarvests, factor: summary.iceKgPerHarvest, period: 'in this period'),
         const SizedBox(height: 12),
         _buildDevice3StatRow('High Side Temp', summary.highSideTemp, Tone.auto(Colors.orange)),
         _buildDevice3StatRow('Low Side Temp', summary.lowSideTemp, Tone.auto(Colors.cyan)),

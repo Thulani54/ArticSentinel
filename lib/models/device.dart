@@ -29,6 +29,7 @@ class Device {
   final double? targetTempMin;
   final double? targetTempMax;
   final double? electricityRate;
+  final double? iceKgPerHarvest;
   final double? voltage;
   final String? installationDate;
   final String? warrantyExpiry;
@@ -63,6 +64,7 @@ class Device {
     this.targetTempMin,
     this.targetTempMax,
     this.electricityRate,
+    this.iceKgPerHarvest,
     this.voltage,
     this.installationDate,
     this.warrantyExpiry,
@@ -108,6 +110,7 @@ class Device {
       targetTempMin: _parseDouble(json['target_temp_min']),
       targetTempMax: _parseDouble(json['target_temp_max']),
       electricityRate: _parseDouble(json['electricity_rate']),
+      iceKgPerHarvest: _parseDouble(json['ice_kg_per_harvest']),
       voltage: _parseDouble(json['voltage']),
       installationDate: json['installation_date'] as String?,
       warrantyExpiry: json['warranty_expiry'] as String?,
@@ -154,6 +157,7 @@ class Device {
       'target_temp_min': targetTempMin,
       'target_temp_max': targetTempMax,
       'electricity_rate': electricityRate,
+      if (deviceType == 'device3') 'ice_kg_per_harvest': iceKgPerHarvest,
       'voltage': voltage,
       'installation_date': installationDate,
       'warranty_expiry': warrantyExpiry,
@@ -269,6 +273,7 @@ class Device {
     double? targetTempMin,
     double? targetTempMax,
     double? electricityRate,
+    double? iceKgPerHarvest,
     double? voltage,
     String? installationDate,
     String? warrantyExpiry,
@@ -299,6 +304,7 @@ class Device {
       targetTempMin: targetTempMin ?? this.targetTempMin,
       targetTempMax: targetTempMax ?? this.targetTempMax,
       electricityRate: electricityRate ?? this.electricityRate,
+      iceKgPerHarvest: iceKgPerHarvest ?? this.iceKgPerHarvest,
       voltage: voltage ?? this.voltage,
       installationDate: installationDate ?? this.installationDate,
       warrantyExpiry: warrantyExpiry ?? this.warrantyExpiry,

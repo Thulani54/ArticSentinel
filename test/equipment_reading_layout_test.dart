@@ -279,7 +279,7 @@ void main() {
                   expect(ringRect.width, lessThanOrEqualTo(144));
                   expect(containerRect.contains(ringRect.topLeft), isTrue);
                   expect(containerRect.contains(ringRect.bottomRight), isTrue);
-                  expect(find.textContaining('Harvests (24h): 125'),
+                  expect(find.textContaining('Harvests today: 125'),
                       findsOneWidget);
                   expect(find.textContaining('Empty:'), findsWidgets);
                   await tester.ensureVisible(gauge);

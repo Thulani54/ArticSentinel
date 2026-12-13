@@ -323,7 +323,7 @@ class MyApp extends StatelessWidget {
             path: '/reports',
             name: 'reports',
             builder: (BuildContext context, GoRouterState state) =>
-                const Reports(),
+                Reports(companyId: Constants.myBusiness.businessUid),
           ),
 
           // Units and roles routes

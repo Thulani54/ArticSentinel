@@ -24,6 +24,8 @@ class GasConfig {
     required this.warningPct,
     required this.isDefault,
     this.updatedAt,
+    this.calibrationCoefficient = 1.0,
+    this.calibrationSupported = true,
   });
 
   factory GasConfig.fromJson(Map<String, dynamic> j) => GasConfig(
@@ -32,6 +34,9 @@ class GasConfig {
         pricePerKg: (j['price_per_kg'] as num).toDouble(),
         lowPct: (j['low_threshold_pct'] as num).toDouble(),
         warningPct: (j['warning_threshold_pct'] as num).toDouble(),
+        calibrationCoefficient:
+            (j['calibration_coefficient'] as num?)?.toDouble() ?? 1.0,
+        calibrationSupported: j.containsKey('calibration_coefficient'),
         isDefault: j['is_default'] == true,
         updatedAt: j['updated_at'] as String?,
       );
@@ -41,6 +46,8 @@ class GasConfig {
   final double pricePerKg;
   final double lowPct;
   final double warningPct;
+  final double calibrationCoefficient;
+  final bool calibrationSupported;
 
   /// True until the setup has been saved for this device.
   final bool isDefault;
@@ -58,6 +65,8 @@ class GasConfig {
         'price_per_kg': pricePerKg,
         'low_threshold_pct': lowPct,
         'warning_threshold_pct': warningPct,
+        if (calibrationSupported)
+          'calibration_coefficient': calibrationCoefficient,
       };
 }
 
@@ -125,12 +134,13 @@ class GasApi {
     required int deviceId,
     required String demoKey,
     OfflineReadClient? reader,
+    int? days, // defaults to [historyDays]; the API serves at most 400
   }) async {
     final resp = await _post(
             'readings/',
             {
               'device_id': deviceId,
-              'days': historyDays,
+              'days': days ?? historyDays,
             },
             reader: reader)
         .timeout(
@@ -168,12 +178,34 @@ class GasApi {
         pricePerKg: config.pricePerKg,
         live: true,
         scaleGrossKg: (latest?['gross_kg'] as num?)?.toDouble(),
+        scaleRawGrossKg: (latest?['raw_gross_kg'] as num?)?.toDouble(),
         batteryPct: (latest?['battery_pct'] as num?)?.toDouble(),
         lowPct: config.lowPct,
         warningPct: config.warningPct,
       ),
       config: config,
     );
+  }
+
+  /// Bypass offline snapshots when calculating a coefficient from a known load.
+  static Future<double> calibrationWeight({required int deviceId}) async {
+    final response =
+        await _post('readings/', {'device_id': deviceId, 'days': 1})
+            .timeout(const Duration(seconds: 20));
+    final latest = response['latest'] as Map<String, dynamic>?;
+    final at = DateTime.tryParse(latest?['time'] as String? ?? '');
+    final raw = (latest?['raw_gross_kg'] as num?)?.toDouble();
+    final now = DateTime.now();
+    if (at == null ||
+        raw == null ||
+        !raw.isFinite ||
+        raw <= 0 ||
+        now.difference(at) > const Duration(minutes: 1) ||
+        at.isAfter(now.add(const Duration(seconds: 30)))) {
+      throw GasApiException(
+          'Wait for a new, positive scale reading with the known weight in place, then try again.');
+    }
+    return raw;
   }
 
   /// Has the server issue (or rotate) the scale's broker login. The password
