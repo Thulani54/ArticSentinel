@@ -19,7 +19,7 @@ test('coverage counts returned buckets without converting missing channels into 
   assert.ok(Math.abs(availablePercent - 66.6666667) < 0.00001);
   assert.equal(chartCoverage(c)[1].latest, null);
   const report = makeReport({kind:'device_performance',telemetry:[{device:{device_type:'device3',device_id:'TEST'},data:{temperature_analytics:{labels:['a','b'],hs_temp:[0,null]}}}]});
-  assert.match(report.sections[0].insights.join(' '), /missing values/);
+  assert.match(report.sections[0].insights.join(' '), /gaps in their readings/);
 });
 test('maintenance review retains action registers and distinguishes missing costs from zero', () => {
   const report = makeReport({kind:'maintenance_report',maintenance:{overall_statistics:{total_maintenance:3,completed_count:1,overdue_count:2},cost_analysis:{total_actual_cost:0},maintenance_by_priority:[{priority:'high',count:2}],maintenance_by_device:[{device_name:'Ice TEST',maintenance_count:3,overdue_count:2}],overdue_maintenance:[{device_name:'Test A',days_overdue:2},{device_name:'Test B',days_overdue:8}],recent_completed:[{device_name:'Test C',actual_cost:0}]}});
@@ -44,6 +44,11 @@ test('ice production keeps server totals, produces only supported estimates and 
   assert.equal(report.sections[0].metrics[1][1],20);
   assert.deepEqual(report.sections[0].charts[1].rows.map(r=>r.estimated_kg),[0,null,4.5]);
   assert.match(report.sections[0].insights.join(' '),/not a measured or historical batch weight/);
+  const metrics=Object.fromEntries(report.sections[0].metrics);
+  assert.equal(metrics['Hours with data'],2);
+  assert.equal(metrics['Hours with ice harvests'],1);
+  assert.ok(!report.sections[0].metrics.some(([k])=>/bucket/i.test(k)));
+  assert.doesNotMatch(report.sections[0].insights.join(' '),/bucket/i);
   for(const factor of [null,0,-1]) {
     const result=iceProductionSummary({...data,ice_machine_summary:{...data.ice_machine_summary,ice_kg_per_harvest:factor}});
     assert.equal(result.estimatedKg,null);

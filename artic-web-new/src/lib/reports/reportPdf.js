@@ -197,7 +197,7 @@ export function buildReportPdf(report, { includeData = false } = {}) {
     }
     y += block;
   }
-  paragraph(`Generated ${new Date(report.generatedAt).toLocaleString('en-ZA')} by ${report.generatedBy || 'Artic Sentinel'}. Dates follow the selected calendar range; chart labels retain the source time buckets.`);
+  paragraph(`Generated ${new Date(report.generatedAt).toLocaleString('en-ZA')} by ${report.generatedBy || 'Artic Sentinel'}. Dates follow the selected calendar range; chart times are shown as recorded.`);
   if (report.errors.length) {
     heading('Data availability');
     report.errors.forEach(error => paragraph(error, '#a33b28'));
@@ -234,8 +234,8 @@ export function buildReportPdf(report, { includeData = false } = {}) {
         }
       } else drawChart(c);
       const stats = chartStatistics(c).filter(s => s.count);
-      if (stats.length) table('Chart summary (recorded buckets)', ['Series', 'Available buckets', `Min (${c.unit})`, `Mean (${c.unit})`, `Max (${c.unit})`, `Last bucket (${c.unit})`], stats.map(s => [s.name, `${s.count} / ${c.rows.length}`, fmt(s.min), fmt(s.mean), fmt(s.max), fmt(chartCoverage(c).find(x => x.name === s.name)?.latest)]));
-      if (includeData) table(`${c.title}: source buckets`, ['Period', ...c.fields.map(f => `${f.name} (${c.unit})`)], c.rows.map(r => [r.label, ...c.fields.map(f => fmt(r[f.key]))]));
+      if (stats.length) table('Chart summary', ['Series', 'Periods with data', `Min (${c.unit})`, `Mean (${c.unit})`, `Max (${c.unit})`, `Latest (${c.unit})`], stats.map(s => [s.name, `${s.count} / ${c.rows.length}`, fmt(s.min), fmt(s.mean), fmt(s.max), fmt(chartCoverage(c).find(x => x.name === s.name)?.latest)]));
+      if (includeData) table(`${c.title}: data`, ['Period', ...c.fields.map(f => `${f.name} (${c.unit})`)], c.rows.map(r => [r.label, ...c.fields.map(f => fmt(r[f.key]))]));
     }
     for (const t of section.tables || []) table(t.title, t.heads, t.rows);
   }

@@ -90,6 +90,12 @@ export function telemetryCharts(device, data = {}) {
   }
   return readingCount(data) === 0 ? result.map(c => ({ ...c, rows: [] })) : result;
 }
+const MONTHS_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+// "2026-12-05T10:00:00" -> "05 Dec 2026 10:00".
+function hourLabel(value) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(String(value || ''));
+  return m ? `${m[3]} ${MONTHS_SHORT[Number(m[2]) - 1] || m[2]} ${m[1]}${m[4] ? ` ${m[4]}:${m[5]}` : ''}` : String(value ?? '');
+}
 export function iceProductionSummary(data = {}) {
   const source = data.ice_machine_summary || {};
   const noReadings = readingCount(data) === 0;
@@ -172,7 +178,7 @@ export function makeReport({ kind, start, end, devices = [], alerts, maintenance
     if (kind === 'ice_production' && ice) {
       const harvestChart = charts.splice(1, 1)[0];
       charts.unshift(harvestChart, chart('Estimated ice output', 'kg', ice.outputRows, [['estimated_kg', 'Estimated output']], 'bar'));
-      metrics.push(['Known harvest buckets', ice.availableBuckets], ['Buckets with harvests', ice.activeBuckets]);
+      metrics.push(['Hours with data', ice.availableBuckets], ['Hours with ice harvests', ice.activeBuckets]);
     }
     const coverage = charts.flatMap(chartCoverage);
     const missingChannels = coverage.filter(c => c.recorded === 0);
@@ -181,19 +187,19 @@ export function makeReport({ kind, start, end, devices = [], alerts, maintenance
     const insights = [
       `${coverage.filter(c => c.recorded > 0).length} of ${coverage.length} supported channels contain recorded values in this snapshot.`,
       ...(missingChannels.length ? [`${missingChannels.length} channels have no recorded values; blank channels are not healthy or zero readings.`] : []),
-      ...(incompleteChannels.length ? [`${incompleteChannels.length} channels have missing values within returned time buckets. Gaps remain visible in the charts.`] : []),
+      ...(incompleteChannels.length ? [`${incompleteChannels.length} channels have gaps in their readings. Gaps remain visible in the charts.`] : []),
     ];
     if (ice && kind === 'ice_production') {
       insights.unshift(ice.factor === null ? 'Set kilograms per harvest in the device setup to enable estimated ice output. Harvest counts remain available.' : `Estimated output uses ${fmt(ice.factor)} kg per harvest saved with this report. This setting applies to the whole period; it is not a measured or historical batch weight.`);
-      insights.push(`${ice.availableBuckets} of ${ice.totalBuckets} returned harvest buckets contain known counts. Missing buckets are not zero production.`);
+      insights.push(`Harvest data was recorded for ${ice.availableBuckets} of ${ice.totalBuckets} hours; ice was harvested in ${ice.activeBuckets} of them. Hours without data are not zero production.`);
       const source = data.ice_machine_summary || {};
       tables.push(table('Operating ranges from the recorded summary', ['Channel', 'Minimum', 'Mean', 'Maximum', 'Unit'], [
         ['high_side_temp','High side','°C'],['low_side_temp','Low side','°C'],['ice_temp','Ice','°C'],['air_temp','Air','°C'],['water_level','Water level','%'],['amps','Current','A']
       ].map(([key,name,unit]) => [name,...['min','avg','max'].map(stat => fmt(readingCount(data) === 0 ? null : source[key]?.[stat])),unit])));
       const peak = ice.outputRows.filter(r => number(r.harvest_count) !== null).reduce((best,r) => best === null || r.harvest_count > best.harvest_count ? r : best,null);
-      if (peak && peak.harvest_count > 0) insights.push(`Highest returned harvest bucket: ${peak.label}, ${fmt(peak.harvest_count)} cycles. Bucket lengths follow the source labels.`);
+      if (peak && peak.harvest_count > 0) insights.push(`Busiest hour: ${hourLabel(peak.label)}, ${fmt(peak.harvest_count)} harvests.`);
     }
-    sections.push({ title: device.name || device.device_id, insights, note: `${device.device_id} · ${label(device.device_type)}. ${device.device_type === 'device3' ? 'Ice output uses the current kg-per-harvest setting; actual batch weight may vary.' : 'Charts use recorded analytics buckets; gaps are not zero readings.'}`, metrics, charts, tables });
+    sections.push({ title: device.name || device.device_id, insights, note: `${device.device_id} · ${label(device.device_type)}. ${device.device_type === 'device3' ? 'Ice output uses the current kg-per-harvest setting; actual batch weight may vary.' : 'Charts show recorded readings; gaps are not zero readings.'}`, metrics, charts, tables });
   }
   if (kind === 'gas_consumption') sections.push(...gasSections(gas, { start, end, now: new Date(generatedAt) }));
   return { version: 1, kind, title: reportTypes.find(t => t.id === kind)?.title || 'Operations report', start, end, company, generatedBy, generatedAt, devices: devices.map(d => d.device_id), errors, sections };
